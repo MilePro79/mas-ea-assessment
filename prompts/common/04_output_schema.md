@@ -1,3 +1,49 @@
 # Output schema
 
-PLACEHOLDER – Inhalt folgt in E2
+Answer with one JSON object and nothing else: no text before or after it, no
+code fences.
+
+{
+  "changes": [
+    {
+      "id": "D1",
+      "stage": "target | transition",
+      "element": "component | connection | data flow | data store | hosting",
+      "kind": "new | changed | removed",
+      "name": "name of the element as written in the input",
+      "evidence": "where the change is shown: text section and/or diagram element"
+    }
+  ],
+  "findings": [
+    {
+      "guardrail_id": "G-XXX.nn",
+      "constraint_id": "G-XXX.nn/Cn",
+      "stage": "target | transition",
+      "state": "fulfilled | violated",
+      "reason": "design violation | missing evidence | contradiction in design | null",
+      "relation": "newly violated | resolved | persisting and touched | persisting and not touched | null",
+      "severity": "Blocker | Major | Minor | null",
+      "evidence": {
+        "source": "text | diagram",
+        "location": "section or diagram element",
+        "type": "explicit | derived"
+      },
+      "justification": "one or two sentences"
+    }
+  ],
+  "hints": [
+    {"trigger": "T1 | T2 | T3", "evidence": "section or diagram element and a short explanation"}
+  ],
+  "label": "Approval | Conditional Approval | Rejected",
+  "label_justification": "one or two sentences naming the most severe finding"
+}
+
+Rules for the fields:
+- Report every assessed constraint, fulfilled or violated.
+- "stage" is "target" unless the design includes a transition state and the
+  change or finding concerns the transition state.
+- "reason" and "severity" are given only if "state" is "violated"; otherwise null.
+- "relation" is given if "state" is "violated", and "resolved" may be given for a
+  fulfilled constraint that was violated in the baseline; otherwise null.
+- "type": "explicit" if the design states it directly, "derived" if you
+  concluded it from several passages.
