@@ -19,3 +19,33 @@ Laufendes Journal der Code-Entwicklung. Wird von Claude Code (VS Code) nach jede
 **Entscheide:** D10 Gemini Free Tier; D18/D19 Entwicklungsmodell `gemini-3.5-flash` (`gemini-3.8-flash` lieferte 503); Variable `GOOGLE_API_KEY` statt `GEMINI_API_KEY` (installierte Paketversion).
 **Ergebnis / Test:** `uv run hello_llm.py` → Antwort nach 4,2 s; Tokens 27 Input, 312 Reasoning, 18 Output.
 **Offen:** Commit und Push; Reasoning Effort konfigurieren; Wiederholung bei 503 einbauen (E4); Modellversion aus der API-Antwort protokollieren (E2).
+
+
+## 2026-12-06 23:45 – Etappe E1: Laden und Prompt zusammensetzen
+**Etappe:** E1
+**Was:** `src/mas_assess/loader.py` (liest und bereinigt Regelwerk, Kontext und einen Fall), `src/mas_assess/prompt_builder.py` (setzt den Prompt in fester Reihenfolge zusammen, zeigt die Grösse je Teil, speichert `prompt.txt` und `run_info.yaml` unter `results/<laufid>/`), `config/runs/e1_load_test.yaml`, Platzhalter in `prompts/common/` und `prompts/v1/`, Selbstprüfung `tests/check_e1.py`. Paket `pyyaml` ergänzt; Projekt in `pyproject.toml` als Paket eingetragen (`uv_build`), damit `uv run python -m mas_assess.…` funktioniert. Kein LLM-Aufruf.
+**Warum:** Etappe E1 «Laden» des Model Development Guide; setzt D22 und D23 um (Kontext, Entfernen der SVG-Metadaten und Kopfzeilen, kein Übersichtsdiagramm).
+**Entscheide:**
+- Verfasser, 06.12.2026: Kapitel 12 und 14 der Komponenten-Beschreibungen gelten als Prüflisten und fallen unter den Schalter `include_board_considerations` (Standard `false` = entfernen); Kapitel 13 bleibt. Die Prüfung auf «## 12.» und «## 13.» gilt nur für die Produktbeschreibung.
+- Verfasser, 06.12.2026: Der Name des Übersichtsdiagramms bleibt als Verweis im Text der Beschreibungen stehen. Geprüft wird stattdessen, dass der Diagramm-Teil im Prompt fehlt.
+- Technisch: Fehlt ein erwarteter Abschnitt, bricht der Loader ab, statt still weiterzufahren. Pfade ausserhalb von `data/input/` werden abgelehnt (Leakage-Schutz). Die Lauf-ID enthält Millisekunden, damit zwei Läufe nie denselben Ordner erhalten. `run_info.yaml` hält zusätzlich fest, ob es nicht committete Änderungen gab.
+
+**Ergebnis / Test:** `uv run python tests/check_e1.py` → 18 von 18 ok (6 Fälle × 3 Formate, Standard-Schalter). Zusätzlich ein Lauf mit allen Schaltern auf `true` erfolgreich. Grösse für m-a1-base, Zeichen / Token (Schätzung, Zeichen ÷ 4):
+
+| Teil | text_only | text_svg | text_mermaid |
+|---|---|---|---|
+| Leseanleitung (Platzhalter) | 74 / 18 | 74 / 18 | 74 / 18 |
+| Guardrails | 73807 / 18452 | 73807 / 18452 | 73807 / 18452 |
+| Principles | 39245 / 9811 | 39245 / 9811 | 39245 / 9811 |
+| Labelregel (Platzhalter) | 68 / 17 | 68 / 17 | 68 / 17 |
+| Grenzen (Platzhalter) | 60 / 15 | 60 / 15 | 60 / 15 |
+| Ausgabeschema (Platzhalter) | 74 / 18 | 74 / 18 | 74 / 18 |
+| Produktbeschreibung | 51228 / 12807 | 51228 / 12807 | 51228 / 12807 |
+| Komponenten-Beschreibungen | 35303 / 8826 | 35303 / 8826 | 35303 / 8826 |
+| Fall: Text | 9346 / 2336 | 9346 / 2336 | 9346 / 2336 |
+| Fall: Baseline-Diagramm | – | 5129 / 1282 | 2199 / 550 |
+| Fall: Target-Diagramm | – | 7736 / 1934 | 3338 / 834 |
+| Aufgabe (Platzhalter) | 56 / 14 | 56 / 14 | 56 / 14 |
+| **Total** | **209261 / 52315** | **222126 / 55532** | **214798 / 53700** |
+
+**Offen:** (1) Die Produktbeschreibung enthält auch ohne Kapitel 12 und 13 noch Verweise auf einzelne Guardrails im Fliesstext, dazu Kapitel 14 (offene Punkte): so belassen oder entfernen? (2) Der Titel des Falls entfällt im Text, steht aber in den Diagrammen (SVG und Mermaid); beim Formatvergleich beachten. (3) Nächster Schritt E2: Inhalt der Platzhalter, erster V1-Lauf.

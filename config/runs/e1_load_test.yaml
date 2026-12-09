@@ -1,0 +1,9 @@
+# Stage E1: load the files and build the prompt, no LLM call
+case_group: A
+case_folder: m-a1-base
+format: text_only        # text_only | text_svg | text_mermaid
+include_context_diagram: false
+# false removes from the component descriptions: all "Architecture-board
+# considerations" sections and chapters 12 and 14 (checklists)
+include_board_considerations: false
+include_product_sections_12_13: false

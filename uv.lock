@@ -455,16 +455,18 @@ wheels = [
 [[package]]
 name = "mas-ea-assessment"
 version = "0.1.0"
-source = { virtual = "." }
+source = { editable = "." }
 dependencies = [
     { name = "agent-framework-gemini" },
     { name = "python-dotenv" },
+    { name = "pyyaml" },
 ]
 
 [package.metadata]
 requires-dist = [
     { name = "agent-framework-gemini", specifier = ">=1.0.0b0" },
     { name = "python-dotenv", specifier = ">=1.2.4" },
+    { name = "pyyaml", specifier = ">=6.0.4" },
 ]
 
 [[package]]
