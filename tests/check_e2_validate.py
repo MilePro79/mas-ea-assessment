@@ -1,0 +1,77 @@
+"""Self-check for stage E2: the output validation with hand-made example answers.
+
+Start: uv run python tests/check_e2_validate.py
+No LLM call, no data from data/ or results/.
+"""
+
+import copy
+import json
+import sys
+
+from mas_assess.validate import validate_response
+
+VALID = {
+    "changes": [
+        {"id": "D1", "stage": "target", "element": "component", "kind": "new",
+         "name": "Example Service", "evidence": "Target State Description"}
+    ],
+    "findings": [
+        {"guardrail_id": "G-CAP.01", "constraint_id": "G-CAP.01/C1", "stage": "target",
+         "state": "fulfilled", "reason": None, "relation": None, "severity": None,
+         "evidence": {"source": "text", "location": "Target", "type": "explicit"},
+         "justification": "Stated."},
+        {"guardrail_id": "G-EVO.04", "constraint_id": "G-EVO.04/C2", "stage": "target",
+         "state": "violated", "reason": "missing evidence", "relation": "newly violated",
+         "severity": "Major",
+         "evidence": {"source": "text", "location": "Target", "type": "derived"},
+         "justification": "No decision record."},
+    ],
+    "hints": [{"trigger": "T1", "evidence": "Section X"}],
+    "label": "Conditional Approval",
+    "label_justification": "One Major finding.",
+}
+
+
+def broken(change):
+    """Return a copy of VALID with one change applied."""
+    data = copy.deepcopy(VALID)
+    change(data)
+    return json.dumps(data)
+
+
+# (description, answer text, expected: True = valid)
+CASES = [
+    ("gültige Antwort", json.dumps(VALID), True),
+    ("erfüllt mit relation 'resolved'",
+     broken(lambda d: d["findings"][0].update(relation="resolved")), True),
+    ("Code-Zaun um das JSON", "```json\n" + json.dumps(VALID) + "\n```", False),
+    ("Pflichtfeld label fehlt", broken(lambda d: d.pop("label")), False),
+    ("unbekanntes Label", broken(lambda d: d.update(label="Approved")), False),
+    ("zusätzliches Feld", broken(lambda d: d.update(comment="x")), False),
+    ("verletzt ohne severity",
+     broken(lambda d: d["findings"][1].update(severity=None)), False),
+    ("verletzt mit relation 'resolved'",
+     broken(lambda d: d["findings"][1].update(relation="resolved")), False),
+    ("erfüllt mit reason",
+     broken(lambda d: d["findings"][0].update(reason="design violation")), False),
+    ("falsches Constraint-Format",
+     broken(lambda d: d["findings"][0].update(constraint_id="G-CAP.01-C1")), False),
+    ("findings leer", broken(lambda d: d.update(findings=[])), False),
+    ("falscher Trigger", broken(lambda d: d["hints"][0].update(trigger="T4")), False),
+]
+
+
+def main():
+    failed = 0
+    for description, text, expected_valid in CASES:
+        _, errors = validate_response(text)
+        ok = (not errors) == expected_valid
+        failed += not ok
+        detail = "" if expected_valid else f"  ({errors[0]})" if errors else "  (kein Fehler erkannt!)"
+        print(f"{'ok    ' if ok else 'FALSCH'} {description}{detail}")
+    print(f"\n{len(CASES) - failed} von {len(CASES)} ok")
+    sys.exit(1 if failed else 0)
+
+
+if __name__ == "__main__":
+    main()

@@ -49,3 +49,22 @@ Laufendes Journal der Code-Entwicklung. Wird von Claude Code (VS Code) nach jede
 | **Total** | **209261 / 52315** | **222126 / 55532** | **214798 / 53700** |
 
 **Offen:** (1) Die Produktbeschreibung enthält auch ohne Kapitel 12 und 13 noch Verweise auf einzelne Guardrails im Fliesstext, dazu Kapitel 14 (offene Punkte): so belassen oder entfernen? (2) Der Titel des Falls entfällt im Text, steht aber in den Diagrammen (SVG und Mermaid); beim Formatvergleich beachten. (3) Nächster Schritt E2: Inhalt der Platzhalter, erster V1-Lauf.
+
+## 2026-12-09 22:11 – V1 Grundgerüst: ein Fall, ein Aufruf, Prüfung, Lauf-Ordner
+**Etappe:** E2
+**Was:**
+- `src/mas_assess/loader.py`: Titel des Falls als erste Zeile des Fall-Teils («Title: …») in allen Formaten; übrige Kopfzeilen bleiben entfernt. Optionaler Transition State: Abschnitt «## Transition State Description» (zwischen Baseline und Target) und Diagramm `<fall>-transition.svg|.md` je nach Format, bereinigt wie die übrigen; fehlen sie, wird nichts geladen und kein Fehler gemeldet.
+- `src/mas_assess/prompt_builder.py`: ein zusätzlicher Teil «CASE 1: TRANSITION STATE DIAGRAM» zwischen Baseline- und Target-Diagramm (entfällt, wenn leer). Reihenfolge sonst unverändert.
+- `tests/check_e1.py`: zusätzliche Kontrollen (Titelzeile vorhanden; bei den Mockups kein Transition-Teil).
+- Neu: `config/runs/e2_v1_single.yaml`, `config/prices.yaml`, `schemas/v1_output.schema.json`, `src/mas_assess/validate.py`, `src/mas_assess/run_v1.py`, `tests/check_e2_validate.py`. Paket `jsonschema` (mit `uv add`).
+**Warum:** Etappe E2 «V1 Grundgerüst» des Model Development Guide: ein Fall → ein Aufruf → Antwort als JSON prüfen → alles in einem Lauf-Ordner speichern.
+**Entscheide:**
+- Paket agent-framework-gemini kennt keine Option `reasoning_effort`. Abgebildet auf `thinking_config.thinking_level` (minimal | low | medium | high | xhigh); `reasoning_effort: medium` → `MEDIUM`. Konfiguration und tatsächlich gesendete Werte werden protokolliert.
+- Verfasser, 09.12.2026: nur JSON-Modus (`response_mime_type: application/json`), kein Schema an die API. Die Struktur kommt allein aus dem Prompt; die Schema-Prüfung misst so, ob das Modell das Schema selbst einhält, und bleibt anbieterneutral vergleichbar. Festgehalten als `output_mode: json_mode`.
+- Verfasser, 09.12.2026: Paket `jsonschema` für die Prüfung gegen das Schema.
+- `temperature: null` wird nicht gesendet (Modellstandard). Timeout über `asyncio.wait_for`, da das Paket keinen Timeout-Parameter hat. Keine automatische Wiederholung (E4).
+- Schema prüft Pflichtfelder, erlaubte Werte, null-Regeln (verletzt → reason, severity, relation gesetzt, relation ≠ resolved; erfüllt → reason und severity null, relation null oder resolved), keine Zusatzfelder, ID-Format (`G-XXX.nn`, `G-XXX.nn/Cn`). Ob die IDs im Regelwerk existieren, prüft E3. Text um das JSON oder Code-Zäune gelten als ungültig.
+- Prompt-Version: Git-Commit plus SHA-256 des gesendeten Prompts in `run_info.yaml`. Auch bei Fehlern wird der Lauf-Ordner mit Fehlermeldung geschrieben.
+- Transition State: Dateinamen `<fall>-transition.*` sind eine Annahme; nur mit einem künstlichen Fall ausserhalb von `data/` getestet.
+**Ergebnis / Test:** `tests/check_e1.py` → 18 von 18 ok (vorher und nach der Loader-Änderung; kein Suchwort kommt in den neuen Prompt-Texten vor). Ein zuerst zu breit gewähltes neues Suchwort («transition state») schlug an, weil es in Labelregel, Ausgabeschema und Aufgabe legitim vorkommt; ersetzt durch die Teil-Überschrift. `tests/check_e2_validate.py` → 12 von 12 ok. Erster Lauf m-a1-base, text_only: gültig, Dauer 35 s, Token Input 48'943 / Output 5'195 / Denk-Token 4'776 / Cache 0, Kosten 0.163 USD (Schätzung vorher 0.128 USD). Inhaltliche Auswertung im Projekt-Chat.
+**Offen:** (1) Angefragt `gemini-3.5-flash`, laut API-Antwort `gemini-3.6-flash`: Der Modellname ist offenbar ein Alias auf eine neuere Version. Für Reproduzierbarkeit eine feste Version anfragen? Gilt der Preis von 3.5-flash? (2) Output-Annahme für die Kostenschätzung (5'000 Token) ist zu tief, da Denk-Token als Output zählen (tatsächlich ca. 10'000). (3) Regel-Label aus den Guardrail-Urteilen im Code (Leitplanke 7) ist noch nicht umgesetzt. (4) Bestätigung der Dateinamen für den Transition State.

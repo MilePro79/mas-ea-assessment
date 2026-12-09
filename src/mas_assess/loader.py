@@ -15,23 +15,40 @@ PRODUCT_FILE = "context/readme_open_banking_product_description_v1.1_decrypt.md"
 COMPONENTS_FILE = "context/ob_system_component_descriptions_v1.1_decrypt.md"
 CONTEXT_DIAGRAM_FILE = "context/open_banking_architecture_overview_v1.1_decrypt.svg"
 
-# Only these sections of a case description reach the prompt (whitelist)
+# Only these sections of a case description reach the prompt (whitelist).
+# Order: current state, transition (optional), target state, requirements.
 CASE_SECTIONS = [
     "## Current/Baseline State Description",
+    "## Transition State Description",
     "## Target State Description",
     "## Non-Functional Requirements",
 ]
+# Sections that only some cases have; missing is not an error
+OPTIONAL_CASE_SECTIONS = ["## Transition State Description"]
 
 # File extension of the case diagrams per format (None = no diagrams)
 DIAGRAM_EXTENSIONS = {"text_only": None, "text_svg": ".svg", "text_mermaid": ".md"}
 
 
-def read_input(relative_path):
-    """Read one text file and refuse any path outside data/input/."""
+def input_path(relative_path):
+    """Return the full path and refuse any path outside data/input/."""
     path = (INPUT_DIR / relative_path).resolve()
     if not path.is_relative_to(INPUT_DIR.resolve()):
         raise ValueError(f"Path is outside data/input/: {relative_path}")
-    return path.read_text(encoding="utf-8-sig")
+    return path
+
+
+def read_input(relative_path):
+    """Read one text file from data/input/."""
+    return input_path(relative_path).read_text(encoding="utf-8-sig")
+
+
+def read_title(description):
+    """Return the text of the header line 'Title: ...' of a case description."""
+    match = re.search(r"^Title:[ \t]*(.+?)\s*$", description, flags=re.MULTILINE)
+    if not match:
+        raise ValueError("Header line 'Title:' not found in the case description")
+    return match.group(1)
 
 
 def split_sections(text, heading_start):
@@ -110,8 +127,11 @@ def load_case(config):
     file_start = f"{config['case_group']}/{folder}/{folder}"
 
     description = read_input(f"{file_start}-description.md")
-    texts = []
+    # The title is the first line of the case part; the other header lines are left out
+    texts = [f"Title: {read_title(description)}"]
     for heading in CASE_SECTIONS:
+        if heading in OPTIONAL_CASE_SECTIONS and not has_heading(description, heading):
+            continue
         sections, _ = split_sections(description, heading)
         texts.extend(sections)
 
@@ -119,6 +139,7 @@ def load_case(config):
         "number": "Case 1",  # neutral, independent of the real folder name
         "description": "\n\n".join(texts),
         "baseline_diagram": None,
+        "transition_diagram": None,
         "target_diagram": None,
     }
 
@@ -126,9 +147,22 @@ def load_case(config):
         raise ValueError(f"Unknown format: {config['format']}")
     extension = DIAGRAM_EXTENSIONS[config["format"]]
     if extension:
-        for state in ["baseline", "target"]:
-            diagram = read_input(f"{file_start}-{state}{extension}")
+        for state in ["baseline", "transition", "target"]:
+            relative_path = f"{file_start}-{state}{extension}"
+            # The transition diagram is optional (file names are an assumption)
+            if state == "transition" and not input_path(relative_path).exists():
+                continue
+            diagram = read_input(relative_path)
             if extension == ".svg":
                 diagram = clean_svg(diagram)
             case[f"{state}_diagram"] = diagram
     return case
+
+
+def has_heading(text, heading_start):
+    """True if a heading line starts with heading_start (outside code blocks)."""
+    try:
+        split_sections(text, heading_start)
+        return True
+    except ValueError:
+        return False

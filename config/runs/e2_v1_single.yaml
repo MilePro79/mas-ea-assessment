@@ -1,0 +1,21 @@
+# Stage E2: V1 single agent, one case, one call to Gemini
+variant: v1
+case_group: A
+case_folder: m-a1-base
+format: text_only        # text_only | text_svg | text_mermaid
+include_context_diagram: false
+# false removes from the component descriptions: all "Architecture-board
+# considerations" sections and chapters 12 and 14 (checklists)
+include_board_considerations: false
+include_product_sections_12_13: false
+
+# Model call. The model name comes from GOOGLE_MODEL in .env and is logged.
+reasoning_effort: medium   # set on purpose and logged (supervisor's requirement)
+                           # Gemini has no "reasoning_effort"; it is passed as
+                           # thinking_config.thinking_level (minimal|low|medium|high|xhigh)
+temperature: null          # null = model default (not sent); logged
+timeout_seconds: 300
+# json_mode: response_mime_type=application/json, no schema sent to the API.
+# The structure comes only from the prompt (output schema), so the validation
+# measures whether the model follows the schema itself.
+output_mode: json_mode

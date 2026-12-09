@@ -42,6 +42,7 @@ def build_parts(config):
         ("CONTEXT DIAGRAM", context["context_diagram"]),
         (f"{case_title}: DESCRIPTION", case["description"]),
         (f"{case_title}: BASELINE DIAGRAM", case["baseline_diagram"]),
+        (f"{case_title}: TRANSITION STATE DIAGRAM", case["transition_diagram"]),
         (f"{case_title}: TARGET DIAGRAM", case["target_diagram"]),
         ("TASK", read_prompt("v1/task.md")),
     ]

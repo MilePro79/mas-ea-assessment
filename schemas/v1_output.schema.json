@@ -1,0 +1,110 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "v1_output.schema.json",
+  "title": "V1 assessment output",
+  "description": "Derived from prompts/common/04_output_schema.md. Checks structure, allowed values and null rules. The ID format is checked, not whether the ID exists in the rule set (stage E3).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["changes", "findings", "hints", "label", "label_justification"],
+  "properties": {
+    "changes": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/change" }
+    },
+    "findings": {
+      "description": "At least the fixed group of guardrails is always assessed, so the list is never empty.",
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/finding" }
+    },
+    "hints": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/hint" }
+    },
+    "label": { "enum": ["Approval", "Conditional Approval", "Rejected"] },
+    "label_justification": { "$ref": "#/$defs/text" }
+  },
+  "$defs": {
+    "text": { "type": "string", "minLength": 1 },
+    "stage": { "enum": ["target", "transition"] },
+    "change": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "stage", "element", "kind", "name", "evidence"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^D[0-9]+$" },
+        "stage": { "$ref": "#/$defs/stage" },
+        "element": { "enum": ["component", "connection", "data flow", "data store", "hosting"] },
+        "kind": { "enum": ["new", "changed", "removed"] },
+        "name": { "$ref": "#/$defs/text" },
+        "evidence": { "$ref": "#/$defs/text" }
+      }
+    },
+    "finding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "guardrail_id", "constraint_id", "stage", "state", "reason",
+        "relation", "severity", "evidence", "justification"
+      ],
+      "properties": {
+        "guardrail_id": { "type": "string", "pattern": "^G-[A-Z]{3}\\.[0-9]{2}$" },
+        "constraint_id": { "type": "string", "pattern": "^G-[A-Z]{3}\\.[0-9]{2}/C[1-9][0-9]*$" },
+        "stage": { "$ref": "#/$defs/stage" },
+        "state": { "enum": ["fulfilled", "violated"] },
+        "reason": { "enum": ["design violation", "missing evidence", "contradiction in design", null] },
+        "relation": {
+          "enum": [
+            "newly violated", "resolved", "persisting and touched",
+            "persisting and not touched", null
+          ]
+        },
+        "severity": { "enum": ["Blocker", "Major", "Minor", null] },
+        "evidence": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["source", "location", "type"],
+          "properties": {
+            "source": { "enum": ["text", "diagram"] },
+            "location": { "$ref": "#/$defs/text" },
+            "type": { "enum": ["explicit", "derived"] }
+          }
+        },
+        "justification": { "$ref": "#/$defs/text" }
+      },
+      "allOf": [
+        {
+          "description": "violated: reason, severity and relation are given; relation is not 'resolved'",
+          "if": { "properties": { "state": { "const": "violated" } } },
+          "then": {
+            "properties": {
+              "reason": { "not": { "const": null } },
+              "severity": { "not": { "const": null } },
+              "relation": { "not": { "enum": [null, "resolved"] } }
+            }
+          }
+        },
+        {
+          "description": "fulfilled: reason and severity are null; relation is null or 'resolved'",
+          "if": { "properties": { "state": { "const": "fulfilled" } } },
+          "then": {
+            "properties": {
+              "reason": { "const": null },
+              "severity": { "const": null },
+              "relation": { "enum": [null, "resolved"] }
+            }
+          }
+        }
+      ]
+    },
+    "hint": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["trigger", "evidence"],
+      "properties": {
+        "trigger": { "enum": ["T1", "T2", "T3"] },
+        "evidence": { "$ref": "#/$defs/text" }
+      }
+    }
+  }
+}

@@ -24,6 +24,11 @@ FORBIDDEN_EVERYWHERE = [
     "change_log",
     "Architecture-board considerations",
     "=== CONTEXT DIAGRAM ===",
+    # Since E2: the mock-ups have no transition state. Only the part heading and
+    # the description section are checked, because the prompt texts themselves
+    # mention "transition state".
+    "=== CASE 1: TRANSITION STATE DIAGRAM ===",
+    "## Transition State Description",
 ]
 # Must not appear in one specific part
 FORBIDDEN_IN_PART = {
@@ -38,6 +43,7 @@ REQUIRED_IN_PART = {
     "PRODUCT DESCRIPTION": ["## 11. Lifecycle", "## 14. Open Points"],
     "COMPONENT DESCRIPTIONS": ["### 11.5 ", "## 13. Vendor documentation", "## 15. Change history"],
     "CASE 1: DESCRIPTION": [
+        "Title: ",  # since E2: title is the first line of the case part
         "## Current/Baseline State Description",
         "## Target State Description",
         "## Non-Functional Requirements",
