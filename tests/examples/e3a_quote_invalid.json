@@ -1,0 +1,43 @@
+{
+  "changes": [
+    {"id": "D1", "stage": "target", "element": "component", "kind": "new",
+     "name": "Example Service", "evidence": "Target State Description"}
+  ],
+  "findings": [
+    {
+      "guardrail_id": "G-EVO.04",
+      "constraint_id": "G-EVO.04/C2",
+      "stage": "target",
+      "state": "violated",
+      "reason": "missing evidence",
+      "relation": "newly violated",
+      "severity": "Major",
+      "evidence": {
+        "source": "text",
+        "location": "Architecture Decisions",
+        "type": "derived",
+        "quote": "A decision record will be added later."
+      },
+      "justification": "Error on purpose: missing evidence must not carry a quote."
+    },
+    {
+      "guardrail_id": "G-SEC.02",
+      "constraint_id": "G-SEC.02/C1",
+      "stage": "target",
+      "state": "violated",
+      "reason": "design violation",
+      "relation": "newly violated",
+      "severity": "Blocker",
+      "evidence": {
+        "source": "diagram",
+        "location": "Connection Example Service to Partner API",
+        "type": "explicit",
+        "quote": null
+      },
+      "justification": "Error on purpose: a design violation needs a quote."
+    }
+  ],
+  "hints": [],
+  "label": "Rejected",
+  "label_justification": "One Blocker finding."
+}

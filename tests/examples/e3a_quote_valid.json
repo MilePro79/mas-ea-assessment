@@ -1,0 +1,27 @@
+{
+  "changes": [
+    {"id": "D1", "stage": "target", "element": "component", "kind": "new",
+     "name": "Example Service", "evidence": "Target State Description"}
+  ],
+  "findings": [
+    {
+      "guardrail_id": "G-CAP.01",
+      "constraint_id": "G-CAP.01/C1",
+      "stage": "target",
+      "state": "fulfilled",
+      "reason": null,
+      "relation": null,
+      "severity": null,
+      "evidence": {
+        "source": "text",
+        "location": "Target State Description",
+        "type": "explicit",
+        "quote": "The Example Service reuses the existing customer master data platform."
+      },
+      "justification": "The design states the reuse directly."
+    }
+  ],
+  "hints": [],
+  "label": "Approval",
+  "label_justification": "All assessed constraints are fulfilled."
+}

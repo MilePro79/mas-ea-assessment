@@ -63,11 +63,15 @@
         "evidence": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["source", "location", "type"],
+          "required": ["source", "location", "type", "quote"],
           "properties": {
             "source": { "enum": ["text", "diagram"] },
             "location": { "$ref": "#/$defs/text" },
-            "type": { "enum": ["explicit", "derived"] }
+            "type": { "enum": ["explicit", "derived"] },
+            "quote": {
+              "description": "Verbatim excerpt from the input (text passage or diagram label), at most about 25 words. Word count is not checked here.",
+              "anyOf": [{ "$ref": "#/$defs/text" }, { "const": null }]
+            }
           }
         },
         "justification": { "$ref": "#/$defs/text" }
@@ -92,6 +96,29 @@
               "reason": { "const": null },
               "severity": { "const": null },
               "relation": { "enum": [null, "resolved"] }
+            }
+          }
+        },
+        {
+          "description": "missing evidence: no quote (decision D28)",
+          "if": { "properties": { "reason": { "const": "missing evidence" } } },
+          "then": {
+            "properties": {
+              "evidence": { "properties": { "quote": { "const": null } } }
+            }
+          }
+        },
+        {
+          "description": "fulfilled, design violation or contradiction in design: quote is a non-empty string (decision D28)",
+          "if": {
+            "anyOf": [
+              { "properties": { "state": { "const": "fulfilled" } } },
+              { "properties": { "reason": { "enum": ["design violation", "contradiction in design"] } } }
+            ]
+          },
+          "then": {
+            "properties": {
+              "evidence": { "properties": { "quote": { "$ref": "#/$defs/text" } } }
             }
           }
         }

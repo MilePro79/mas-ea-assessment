@@ -26,7 +26,8 @@ code fences.
       "evidence": {
         "source": "text | diagram",
         "location": "section or diagram element",
-        "type": "explicit | derived"
+        "type": "explicit | derived",
+        "quote": "short verbatim excerpt from the input, or null"
       },
       "justification": "one or two sentences"
     }
@@ -47,3 +48,10 @@ Rules for the fields:
   fulfilled constraint that was violated in the baseline; otherwise null.
 - "type": "explicit" if the design states it directly, "derived" if you
   concluded it from several passages.
+- "quote": copy a short passage (at most about 25 words) word for word from
+  the input: a text passage or the label of a diagram element. Do not
+  paraphrase. Required if "state" is "fulfilled", and if "reason" is
+  "design violation" or "contradiction in design". If "type" is "derived",
+  quote the most relevant passage.
+- If "reason" is "missing evidence", "quote" is null, and "location" names
+  the section where the evidence should have been. Never invent a quote.

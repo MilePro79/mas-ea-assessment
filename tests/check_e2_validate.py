@@ -1,4 +1,4 @@
-"""Self-check for stage E2: the output validation with hand-made example answers.
+"""Self-check for stages E2/E3a: the output validation with hand-made example answers.
 
 Start: uv run python tests/check_e2_validate.py
 No LLM call, no data from data/ or results/.
@@ -18,12 +18,14 @@ VALID = {
     "findings": [
         {"guardrail_id": "G-CAP.01", "constraint_id": "G-CAP.01/C1", "stage": "target",
          "state": "fulfilled", "reason": None, "relation": None, "severity": None,
-         "evidence": {"source": "text", "location": "Target", "type": "explicit"},
+         "evidence": {"source": "text", "location": "Target", "type": "explicit",
+                      "quote": "The service reuses the existing platform."},
          "justification": "Stated."},
         {"guardrail_id": "G-EVO.04", "constraint_id": "G-EVO.04/C2", "stage": "target",
          "state": "violated", "reason": "missing evidence", "relation": "newly violated",
          "severity": "Major",
-         "evidence": {"source": "text", "location": "Target", "type": "derived"},
+         "evidence": {"source": "text", "location": "Target", "type": "derived",
+                      "quote": None},
          "justification": "No decision record."},
     ],
     "hints": [{"trigger": "T1", "evidence": "Section X"}],
@@ -58,6 +60,18 @@ CASES = [
      broken(lambda d: d["findings"][0].update(constraint_id="G-CAP.01-C1")), False),
     ("findings leer", broken(lambda d: d.update(findings=[])), False),
     ("falscher Trigger", broken(lambda d: d["hints"][0].update(trigger="T4")), False),
+    # E3a, decision D28: quote rules
+    ("erfüllt ohne Zitat (E3a)",
+     broken(lambda d: d["findings"][0]["evidence"].update(quote=None)), False),
+    ("missing evidence mit Zitat (E3a)",
+     broken(lambda d: d["findings"][1]["evidence"].update(quote="Some text.")), False),
+    ("design violation ohne Zitat (E3a)",
+     broken(lambda d: d["findings"][1].update(reason="design violation")), False),
+    ("design violation mit Zitat (E3a)",
+     broken(lambda d: (d["findings"][1].update(reason="design violation"),
+                       d["findings"][1]["evidence"].update(quote="Some text."))), True),
+    ("Zitat fehlt ganz (E3a)",
+     broken(lambda d: d["findings"][0]["evidence"].pop("quote")), False),
 ]
 
 
