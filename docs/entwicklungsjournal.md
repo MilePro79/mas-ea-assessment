@@ -85,3 +85,35 @@ Laufendes Journal der Code-Entwicklung. Wird von Claude Code (VS Code) nach jede
 **Ergebnis / Test:** Ohne LLM-Aufruf. Die Ausgabe des E2-Laufs (`2026-12-09_221012_526`) wird mit dem neuen Schema wie erwartet als ungültig erkannt: bei jedem Befund «'quote' is a required property»; die Datei blieb unverändert. Beispiel-JSON: gültig → gültig; ungültig → 2 Fehler an den erwarteten Stellen. `tests/check_e1.py` → 18 von 18 ok (nichts Neues). `tests/check_e2_validate.py` → zuerst 10 von 12 (Musterantwort ohne `quote`; mehrere Fehlerfälle scheiterten am fehlenden `quote` statt am eigenen Fehler), nach Anpassung 17 von 17 ok, jeder Fall mit seiner eigenen Fehlermeldung.
 Prüfung Reproduzierbarkeit (nur gelesen, Paket agent-framework-gemini 1.0.0b261112): Die METADATA nennt weder `temperature` noch `seed`. Laut Quellcode (`_chat_client.py`, `GeminiChatOptions`) sind beide Optionen und werden unverändert an `GenerateContentConfig` weitergegeben. Der Modellname kommt allein aus `GOOGLE_MODEL` in `.env` (`run_v1.py`), keine überschreibende Umgebungsvariable. In `.env` steht heute `gemini-3.6-flash`; `.env` wurde am 09.12.2026 ca. 10 Minuten nach Start des E2-Laufs geändert. Vermutlich stand beim Lauf noch 3.5 darin (nicht belegt). Warum die API 3.6 als Version meldete, ist aus dem Paket nicht erklärbar.
 **Offen:** Für Etappe E4: (1) `temperature` und `seed` in die Lauf-Konfiguration aufnehmen und protokollieren; den Wert der Temperatur erst nach Prüfung der Gemini-Dokumentation festlegen. (2) Modellname in die Lauf-Konfiguration statt in `.env`. (3) Ein Lauf bricht ab, wenn es nicht committete Änderungen gibt. Code dazu noch nicht geändert. Neuer Lauf mit Belegzitat erst nach Bestätigung durch den Verfasser (kostenpflichtig).
+
+## 2026-12-29 22:59 – E3 Regeln im Code: Regel-Label, Kennzahlen, Auswertung gegen Ground Truth
+**Etappe:** E3
+**Was:**
+- Neu `src/mas_assess/rules.py`: liest den Guardrail-Katalog über den Loader (nur `data/input/`): je Guardrail ID, Principle und Constraints `G-XXX.nn/Cn` in Reihenfolge mit Modalität SHALL/SHOULD (beides → SHALL). Funktionen `validate_ids`, `rule_severity`, `relevant`, `guardrail_states`, `principle_states`, `rule_label`, `case_metrics` nach Kriterien v1.4 (4.5, 5.1–5.3).
+- Neu `src/mas_assess/evaluate.py`: `load_ground_truth`, `evaluate_case` (Ebene A Fall × Guardrail: TP/FP/FN, Recall, Precision, F1; Ebene B Teiltreffer; Label binär richtig/falsch, dreistufig beschreibend), `evaluate_runs` (Summen, Micro- und Macro-Werte).
+- Neu `src/mas_assess/evaluate_run.py <lauf-ordner>`: getrennte Auswertung eines Laufs, schreibt `evaluation.json` in den Lauf-Ordner.
+- Neu `data/ground_truth/gruppe_A.csv` (nicht versioniert, 6 Mockups der Gruppe A).
+- `src/mas_assess/run_v1.py`: nach gültiger Schemaprüfung `rules_result.json` im Lauf-Ordner; Zusammenfassung zeigt Regel-Label, Übereinstimmung, Abweichungen Schweregrad, ID-Fehler.
+- Neu `tests/check_e3_rules.py` (10 Prüfungen, von Hand gebaute Ausgaben).
+**Warum:** Leitplanke 7: Das Gesamtlabel berechnet der Code aus den Guardrail-Urteilen, nicht das LLM; Grundlage für die Auswertung gegen das Board (Kriterien 6.3).
+**Entscheide:**
+- «Relevant» (verletzt und «newly violated» oder «persisting and touched») gilt nicht nur fürs Label, sondern auch für den Guardrail-Zustand: Eine nicht berührte, fortbestehende Verletzung macht die Guardrail nicht `violated`.
+- Erfüllte Constraints = geprüfte Constraint-IDs ohne einen verletzten Befund (egal ob relevant). Gezählt werden eindeutige Constraint-IDs, nicht Befunde (falls ein Constraint für Target und Transition je einmal erscheint).
+- Befunde mit ID-Fehler (unbekannt oder falsche Guardrail) werden gemeldet, fliessen aber nicht in Zustände, Label und Kennzahlen ein: Ohne Katalogeintrag ist die Modalität unbekannt, und eine erfundene ID soll das Label nicht bestimmen.
+- Blocker kann der Code nicht selbst erkennen (braucht Urteil zu Ausnahmeweg usw.); er übernimmt «Blocker» vom Modell nur bei SHALL. Abweichungen werden in `severity_deviations` aufgelistet, nicht still überschrieben.
+- Ebene B: je erwartetem Constraint der beste Treffer unter den relevanten verletzten Befunden (1 / 0.5 / 0.25 / 0), Wert = Mittel über die erwarteten Constraints; ohne erwartete Constraints `null`.
+- `evaluate_runs`: Micro-Werte aus den Summen und Macro-Werte als Mittel der Fallwerte (Fälle mit `null` ausgelassen). Beim Label der Anteil richtiger binärer Labels; keine Accuracy auf Ebene A.
+- Principle-Rangfolge: violated Blocker > violated Major > fulfilled_with_minor > fulfilled.
+**Ergebnis / Test:** Katalog: 57 Guardrails, 10 Principles, 215 Constraints (210 SHALL, 5 SHOULD); keine eingerückten Unterpunkte, die übersehen würden. `tests/check_e3_rules.py` → 10 von 10 ok. `tests/check_e2_validate.py` → 17 von 17 ok. `tests/check_e1.py` → 18 von 18 ok. Zusätzlich Regeln und Auswertung auf die gespeicherte Ausgabe des E2-Laufs angewendet (ohne LLM-Aufruf, nichts in den Lauf-Ordner geschrieben): läuft fehlerfrei, keine ID-Fehler, Regel-Label und Modell-Label stimmen überein. Agenten-Code (`loader.py`, `run_v1.py`, `rules.py`) verweist nicht auf `data/ground_truth/`.
+**Offen:** (1) Restbefunde (R13): Meldet das Modell einen bekannten Befund des Basis-Entwurfs als «persisting and not touched», zählt er nach obiger Regel nicht als gemeldet → wäre ein FN. Soll für Restbefunde jede Verletzung zählen? Heute ohne Wirkung, da `restbefunde` leer. (2) Fehlender Nachweis bei SHOULD ergibt Minor (Regel 4.5 nennt fehlenden Nachweis nur bei SHALL) – bestätigen. (3) Nächster Schritt: V1-Läufe über alle sechs Mockups der Gruppe A und `evaluate_runs` darüber (kostenpflichtig, nach Freigabe).
+
+## 2026-12-29 23:07 – E3 offene Fragen geklärt
+**Etappe:** E3
+**Was:** Keine Code-Änderung; Entscheide des Verfassers zu den offenen Punkten des E3-Eintrags festgehalten.
+**Warum:** Klärung der offenen Fragen (1)–(3) aus dem Eintrag «E3 Regeln im Code».
+**Entscheide:**
+- Verfasser, 29.12.2026: Restbefunde (R13) werden wie alle übrigen Befunde behandelt. Als gemeldet zählen nur relevante Verletzungen («newly violated», «persisting and touched»), gleich wie beim Label. Meldet das Modell einen Restbefund als «persisting and not touched», zählt er als FN. Der Code bleibt unverändert.
+- Verfasser, 29.12.2026: Fehlender Nachweis bei einem SHOULD-Constraint ergibt Minor (bestätigt, Code unverändert).
+- Verfasser, 29.12.2026: Noch keine V1-Läufe über die Gruppe A; zuerst folgt Etappe E4 (Reproduzierbarkeit).
+**Ergebnis / Test:** keine Prüfung nötig (keine Code-Änderung).
+**Offen:** Auftrag für E4 folgt.

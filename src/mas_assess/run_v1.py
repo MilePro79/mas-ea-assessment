@@ -3,12 +3,15 @@
 Start: uv run python -m mas_assess.run_v1 --config config/runs/e2_v1_single.yaml
 
 Steps: build the prompt -> show the estimated cost and ask j/n -> one call
-(no automatic retry) -> validate the answer -> save everything in results/<run_id>/.
+(no automatic retry) -> validate the answer -> derive the rule label (rules.py)
+-> save everything in results/<run_id>/. The comparison with the ground truth
+runs separately (evaluate_run.py).
 """
 
 import argparse
 import asyncio
 import hashlib
+import json
 import os
 import time
 from datetime import datetime
@@ -29,6 +32,7 @@ from mas_assess.prompt_builder import (
     git_output,
     measure_parts,
 )
+from mas_assess.rules import case_metrics, load_catalog
 from mas_assess.validate import validate_response, validation_report
 
 PRICES_FILE = PROJECT_ROOT / "config" / "prices.yaml"
@@ -178,6 +182,9 @@ def main():
         save_text(run_dir, "validation.txt", validation_report(errors))
         if not errors:
             save_text(run_dir, "output.json", raw_text)
+            # Stage E3: the code derives severities and the rule label (no ground truth here)
+            rules_result = case_metrics(data, load_catalog())
+            save_text(run_dir, "rules_result.json", json.dumps(rules_result, indent=2, ensure_ascii=False) + "\n")
 
     run_info = {
         "run_id": run_id,
@@ -233,6 +240,15 @@ def print_summary(run_info, data, run_dir):
             f"verletzt {states.count('violated')})"
         )
         print(f"Label (Modell): {data.get('label')}")
+    rules_file = run_dir / "rules_result.json"
+    if rules_file.exists():
+        rules = json.loads(rules_file.read_text(encoding="utf-8"))
+        print(
+            f"Label (Regel):  {rules['rule_label']}   übereinstimmend: "
+            f"{'ja' if rules['labels_match'] else 'nein'}   "
+            f"Abweichungen Schweregrad: {rules['severity_deviation_count']}   "
+            f"ID-Fehler: {len(rules['id_errors'])}"
+        )
     if run_info["tokens"]:
         t = run_info["tokens"]
         print(
