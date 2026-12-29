@@ -5,10 +5,13 @@ Start: uv run python -m mas_assess.run_v1 --config config/runs/e4_v1_repro.yaml
 
 Steps: check the configuration -> check the code state (git) -> build the prompt
 -> show the estimated cost for all repetitions and ask j/n -> per repetition one
-call, retried on API error, timeout or invalid JSON -> validate the answer ->
-derive the rule label (rules.py) -> save everything in results/<run_id>/rep_nn/
--> summary.json. The comparison with the ground truth runs separately
-(evaluate_run.py on a rep_nn folder).
+call, retried on overload, timeout, invalid JSON or other API errors (waiting
+times per kind of error, block 'retry') -> validate the answer -> derive the
+rule label (rules.py) -> save everything in results/<run_id>/rep_nn/ -> pause
+-> next repetition -> summary.json. Ctrl+C stops the run; the repetitions so
+far and the current one ('aborted') are still written to summary.json.
+The comparison with the ground truth runs separately (evaluate_run.py on a
+rep_nn folder).
 """
 
 import argparse
@@ -54,9 +57,17 @@ OUTPUT_MODES = ["json_mode"]  # see config: no schema is sent to the API
 # temperature 1.0: Google recommends 1.0 for Gemini 3; lower values can cause
 # loops or worse results (decision of 29.12.2026, comparison in the pilot study)
 DEFAULTS = {"provider": "gemini", "temperature": 1.0, "seed": 42, "repetitions": 1,
-            "max_retries": 2}
-# Waiting time before the 2nd, 3rd, ... attempt; the last value is reused
-RETRY_WAIT_SECONDS = [5, 15]
+            "pause_between_repetitions_s": 10}
+# Waiting times before new attempts, per kind of error (stage E4b). Each list
+# entry allows one new attempt; the two kinds are counted separately.
+RETRY_DEFAULTS = {
+    "overload_waits_s": [30, 60, 120, 240],  # 503 UNAVAILABLE, 429 RESOURCE_EXHAUSTED
+    "other_waits_s": [5, 15],  # invalid JSON, timeout, other API errors
+}
+# Kinds of error, as written to the log of each attempt
+OVERLOAD, TIMEOUT, RESPONSE_ERROR, OTHER_ERROR = "overload", "timeout", "response_error", "other_error"
+OVERLOAD_CODES = (429, 503)
+OVERLOAD_WORDS = ("UNAVAILABLE", "RESOURCE_EXHAUSTED")
 
 
 class ConfigError(Exception):
@@ -72,6 +83,14 @@ def prepare_config(raw_config, environ=os.environ):
     """
     config = dict(raw_config)
     warnings = []
+
+    if "max_retries" in config:  # replaced in stage E4b
+        raise ConfigError(
+            "'max_retries' gibt es nicht mehr. Stattdessen Block 'retry' mit "
+            "'overload_waits_s' (z. B. [30, 60, 120, 240]) und 'other_waits_s' (z. B. [5, 15]); "
+            "jeder Eintrag erlaubt einen neuen Versuch."
+        )
+    config["retry"] = prepare_retry(config.get("retry", {}))
 
     for key, default in DEFAULTS.items():
         if key not in config:
@@ -93,11 +112,34 @@ def prepare_config(raw_config, environ=os.environ):
         raise ConfigError(f"'seed' muss eine ganze Zahl sein: {config['seed']!r}")
     if type(config["repetitions"]) is not int or config["repetitions"] < 1:
         raise ConfigError(f"'repetitions' muss eine ganze Zahl >= 1 sein: {config['repetitions']!r}")
-    if type(config["max_retries"]) is not int or config["max_retries"] < 0:
-        raise ConfigError(f"'max_retries' muss eine ganze Zahl >= 0 sein: {config['max_retries']!r}")
+    if not is_seconds(config["pause_between_repetitions_s"]):
+        raise ConfigError("'pause_between_repetitions_s' muss eine Zahl >= 0 sein: "
+                          f"{config['pause_between_repetitions_s']!r}")
     if config["output_mode"] not in OUTPUT_MODES:
         raise ConfigError(f"Unbekannter output_mode: {config['output_mode']}")
     return config, warnings
+
+
+def is_seconds(value):
+    """True for a number of seconds >= 0 (True/False do not count as numbers)."""
+    return type(value) in (int, float) and value >= 0
+
+
+def prepare_retry(raw_retry):
+    """Check the block 'retry' and fill in missing lists with the defaults."""
+    if not isinstance(raw_retry, dict):
+        raise ConfigError(f"'retry' muss ein Block mit Wartezeiten sein: {raw_retry!r}")
+    unknown = set(raw_retry) - set(RETRY_DEFAULTS)
+    if unknown:
+        raise ConfigError(f"Unbekannte Einträge in 'retry': {', '.join(sorted(unknown))}. "
+                          f"Erlaubt: {', '.join(RETRY_DEFAULTS)}")
+    retry = {}
+    for key, default in RETRY_DEFAULTS.items():
+        waits = raw_retry.get(key, default)
+        if not isinstance(waits, list) or not all(is_seconds(wait) for wait in waits):
+            raise ConfigError(f"'retry.{key}' muss eine Liste von Sekunden (>= 0) sein: {waits!r}")
+        retry[key] = list(waits)
+    return retry
 
 
 def load_config(path, environ=os.environ):
@@ -187,34 +229,74 @@ def now():
 
 # ---------------------------------------------------------------- one repetition
 
-def call_with_retries(client, prompt, options, config, rep_dir, retry_waits, sleep):
-    """Call the model; retry on API error, timeout or invalid JSON (max_retries times).
+def is_overload(exception):
+    """True if the API reports overload: 503 UNAVAILABLE or 429 RESOURCE_EXHAUSTED.
 
-    Answers with valid JSON that break the schema are not retried: whether the
-    model follows the schema is part of what is measured.
-    Returns (answer, data, errors, attempts); answer is None if no attempt
-    returned text.
+    The framework wraps Gemini's error in its own exception, so the wrapped
+    exceptions are checked too (status code, or the status word in the text).
+    """
+    current = exception
+    for _ in range(5):
+        if current is None:
+            return False
+        if getattr(current, "code", None) in OVERLOAD_CODES:
+            return True
+        if any(word in str(current) for word in OVERLOAD_WORDS):
+            return True
+        current = current.__cause__ or current.__context__
+    return False
+
+
+def call_with_retries(client, prompt, options, config, rep_dir, sleep):
+    """Call the model; retry on overload, timeout, invalid JSON or other API errors.
+
+    Waiting times come from config['retry']: overload uses 'overload_waits_s',
+    all other errors use 'other_waits_s'. Each list entry allows one new attempt;
+    the two lists are counted separately. Answers with valid JSON that break the
+    schema are not retried: whether the model follows the schema is part of what
+    is measured.
+    Returns (answer, data, errors, attempts, aborted). answer is None if no
+    attempt returned text; aborted describes a Ctrl+C by the user, else None.
     """
     attempts = []
+    retries_used = {OVERLOAD: 0, "other": 0}
     answer = data = errors = None
-    for number in range(1, config["max_retries"] + 2):
-        if number > 1:
-            wait = retry_waits[min(number - 2, len(retry_waits) - 1)]
+    wait = None  # waiting time before the next attempt (None: no wait)
+    number = 0
+    while True:
+        number += 1
+        if wait is not None:
             print(f"  Neuer Versuch {number} in {wait} s ...", flush=True)
-            sleep(wait)
+            try:
+                sleep(wait)
+            except KeyboardInterrupt:
+                return None, None, None, attempts, f"während der Wartezeit vor Versuch {number}"
 
         started_at = now()
         start = time.perf_counter()
-        answer, data, errors, reason = None, None, None, None
+        answer, data, errors, reason, error_type = None, None, None, None, None
         try:
             answer = client.generate(prompt, options, config["timeout_seconds"])
+        except KeyboardInterrupt:
+            attempts.append({
+                "attempt": number, "started_at": started_at,
+                "duration_seconds": round(time.perf_counter() - start, 1),
+                "wait_before_seconds": wait, "outcome": "aborted", "error_type": None,
+                "reason": "Abbruch durch Benutzer (Ctrl+C)", "model_version": None,
+                "tokens": None,
+            })
+            return None, None, None, attempts, f"während Versuch {number}"
         except TimeoutError:
-            reason = f"Timeout: keine Antwort nach {config['timeout_seconds']} s"
+            error_type = TIMEOUT
+            reason = f"Zeitüberschreitung: keine Antwort nach {config['timeout_seconds']} s"
         except Exception as exception:  # any API error, in plain form
-            reason = f"API-Fehler: {type(exception).__name__}: {exception}"
+            error_type = OVERLOAD if is_overload(exception) else OTHER_ERROR
+            label = "Überlastung" if error_type == OVERLOAD else "API-Fehler"
+            reason = f"{label}: {type(exception).__name__}: {exception}"
         else:
             data, errors = validate_response(answer["text"] or "")
             if data is None:  # not even valid JSON
+                error_type = RESPONSE_ERROR
                 reason = f"Ungültiges JSON: {errors[0]}"
                 save_text(rep_dir, f"attempt_{number}_raw_response.txt", answer["text"] or "")
 
@@ -222,18 +304,28 @@ def call_with_retries(client, prompt, options, config, rep_dir, retry_waits, sle
             "attempt": number,
             "started_at": started_at,
             "duration_seconds": round(time.perf_counter() - start, 1),
+            "wait_before_seconds": wait,
             "outcome": "ok" if reason is None else "error",
+            "error_type": error_type,  # overload | timeout | response_error | other_error
             "reason": reason,
             "model_version": answer["model_version"] if answer else None,
             "tokens": answer["tokens"] if answer else None,
         })
         print(f"  Versuch {number}: {'ok' if reason is None else reason}", flush=True)
         if reason is None:
-            break
-    return answer, data, errors, attempts
+            return answer, data, errors, attempts, None
+
+        # Which list of waiting times applies, and is an entry left?
+        group = OVERLOAD if error_type == OVERLOAD else "other"
+        waits = config["retry"][f"{group}_waits_s"]
+        if retries_used[group] >= len(waits):
+            print("  Keine weiteren Neuversuche für diese Fehlerart.", flush=True)
+            return answer, data, errors, attempts, None
+        wait = waits[retries_used[group]]
+        retries_used[group] += 1
 
 
-def run_repetition(number, client, prompt, options, config, run_dir, context, retry_waits, sleep):
+def run_repetition(number, client, prompt, options, config, run_dir, context, sleep):
     """One repetition: call, validate, apply the rules, save. Returns one summary row."""
     rep_dir = run_dir / f"rep_{number:02d}"
     rep_dir.mkdir()
@@ -241,14 +333,18 @@ def run_repetition(number, client, prompt, options, config, run_dir, context, re
 
     started_at = now()
     start = time.perf_counter()
-    answer, data, errors, attempts = call_with_retries(
-        client, prompt, options, config, rep_dir, retry_waits, sleep
+    answer, data, errors, attempts, aborted = call_with_retries(
+        client, prompt, options, config, rep_dir, sleep
     )
     duration = round(time.perf_counter() - start, 1)
 
-    # status: valid = schema ok; invalid = JSON but schema errors; failed = all attempts failed
+    # status: valid = schema ok; invalid = JSON but schema errors; failed = all
+    # attempts failed; aborted = stopped by the user (Ctrl+C)
     rules_result = None
-    if attempts[-1]["outcome"] == "error":
+    if aborted:
+        status = "aborted"
+        save_text(rep_dir, "validation.txt", f"abgebrochen durch Benutzer (Ctrl+C) {aborted}\n")
+    elif attempts[-1]["outcome"] == "error":
         status = "failed"
         save_text(rep_dir, "validation.txt", f"fehlgeschlagen\n- {attempts[-1]['reason']}\n")
     else:
@@ -263,10 +359,13 @@ def run_repetition(number, client, prompt, options, config, run_dir, context, re
                       json.dumps(rules_result, indent=2, ensure_ascii=False) + "\n")
 
     warnings = list(context["warnings"])
+    if aborted:
+        warnings.append(f"Abbruch durch Benutzer (Ctrl+C) {aborted}")
     for attempt in attempts:
-        if attempt["reason"] and attempt["reason"].startswith("Timeout"):
+        if attempt["error_type"] == TIMEOUT or attempt["outcome"] == "aborted":
+            what = "Zeitüberschreitung" if attempt["error_type"] == TIMEOUT else "abgebrochen"
             warnings.append(
-                f"Versuch {attempt['attempt']}: Zeitüberschreitung, Tokens unbekannt "
+                f"Versuch {attempt['attempt']}: {what}, Tokens unbekannt "
                 "(der Aufruf wird möglicherweise trotzdem verrechnet; nicht in den Kosten)"
             )
         reported = attempt["model_version"]
@@ -352,8 +451,15 @@ def label_stability(rows):
     return label, round(count / len(rows), 3)
 
 
+def aborted_row(number):
+    """Summary row of a repetition that was stopped outside a model call."""
+    return {"repetition": number, "status": "aborted", "valid": False, "rule_label": None,
+            "model_label": None, "findings": None, "attempts": 0, "tokens": None,
+            "cost_usd": None}
+
+
 def run_case(config, client, git, config_warnings=(), results_dir=RESULTS_DIR,
-             confirm=ask_confirmation, retry_waits=RETRY_WAIT_SECONDS, sleep=time.sleep):
+             confirm=ask_confirmation, sleep=time.sleep):
     """Run all repetitions of one case. Returns the run folder, or None if cancelled."""
     options = chat_options(config)
     warnings = list(config_warnings)
@@ -370,8 +476,13 @@ def run_case(config, client, git, config_warnings=(), results_dir=RESULTS_DIR,
     repetitions = config["repetitions"]
     print(f"Fall: {config['case_folder']}   Format: {config['format']}   "
           f"Anbieter: {config['provider']}   Modell: {config['model']}")
+    retry = config["retry"]
     print(f"Temperatur: {config['temperature']}   Seed: {config['seed']}   "
-          f"Wiederholungen: {repetitions}   max. Neuversuche: {config['max_retries']}")
+          f"Wiederholungen: {repetitions}   Pause dazwischen: "
+          f"{config['pause_between_repetitions_s']} s   Zeitgrenze: {config['timeout_seconds']} s")
+    print(f"Neuversuche: bei Überlastung bis {len(retry['overload_waits_s'])} "
+          f"(Wartezeiten {retry['overload_waits_s']} s), sonst bis {len(retry['other_waits_s'])} "
+          f"(Wartezeiten {retry['other_waits_s']} s)")
     print(f"Prompt: {len(prompt):,} Zeichen, ca. {input_tokens_estimated:,} Token (Schätzung)")
     for warning in warnings:
         print(f"WARNUNG: {warning}")
@@ -409,17 +520,37 @@ def run_case(config, client, git, config_warnings=(), results_dir=RESULTS_DIR,
         "sizes": measure_parts(parts),
     }
 
-    # 4. Repetitions
-    rows = [
-        run_repetition(number, client, prompt, options, config, run_dir, context, retry_waits, sleep)
-        for number in range(1, repetitions + 1)
-    ]
+    # 4. Repetitions, with a pause in between. Ctrl+C stops the run, but the
+    # repetitions so far and the current one (as 'aborted') are still summarised.
+    rows = []
+    aborted = False
+    number = 0
+    try:
+        for number in range(1, repetitions + 1):
+            pause = config["pause_between_repetitions_s"]
+            if number > 1 and pause > 0:
+                print(f"Pause {pause} s vor Wiederholung {number} ...", flush=True)
+                sleep(pause)
+            row = run_repetition(number, client, prompt, options, config, run_dir, context, sleep)
+            rows.append(row)
+            if row["status"] == "aborted":
+                aborted = True
+                break
+    except KeyboardInterrupt:
+        # Ctrl+C outside a model call, e.g. during the pause or while saving
+        aborted = True
+        started = (run_dir / f"rep_{number:02d}").exists()
+        if started and not any(row["repetition"] == number for row in rows):
+            rows.append(aborted_row(number))
+    if aborted:
+        print("\nLauf durch Benutzer abgebrochen (Ctrl+C).")
 
     # 5. Summary
     most_common, share = label_stability(rows)
     costs = [row["cost_usd"] for row in rows if row["cost_usd"] is not None]
     summary = {
         "run_id": run_id,
+        "run_status": "aborted" if aborted else "completed",
         "case_folder": f"{config['case_group']}/{config['case_folder']}",
         "format": config["format"],
         "provider": config["provider"],
@@ -429,9 +560,11 @@ def run_case(config, client, git, config_warnings=(), results_dir=RESULTS_DIR,
         "prompt_sha256": context["prompt_sha256"],
         "git_commit": git["commit"],
         "dirty": git["dirty"],
-        "repetitions": repetitions,
+        "repetitions": repetitions,  # as planned
+        "repetitions_started": len(rows),
         "valid_repetitions": sum(row["valid"] for row in rows),
         "failed_repetitions": sum(row["status"] == "failed" for row in rows),
+        "aborted_repetitions": sum(row["status"] == "aborted" for row in rows),
         "rule_label_most_common": most_common,
         "rule_label_agreement": share,
         "cost_usd_total": round(sum(costs), 4) if costs else None,
@@ -451,6 +584,9 @@ def print_summary(summary, run_dir):
         print(f"{row['repetition']:<6}{row['status']:<9}{str(row['rule_label']):<22}"
               f"{str(row['model_label']):<22}{str(row['findings']):>8}{row['attempts']:>10}"
               f"{cost:>10}")
+    if summary["run_status"] == "aborted":
+        print(f"ABGEBROCHEN: {summary['repetitions_started']} von {summary['repetitions']} "
+              "Wiederholungen begonnen")
     print(f"Gültig: {summary['valid_repetitions']} von {summary['repetitions']}   "
           f"Häufigstes Regel-Label: {summary['rule_label_most_common']} "
           f"(Anteil {summary['rule_label_agreement']})")
@@ -481,7 +617,10 @@ def main():
         )
     except ValueError as error:  # unknown provider
         sys.exit(f"FEHLER: {error}")
-    run_case(config, client, git, config_warnings)
+    try:
+        run_case(config, client, git, config_warnings)
+    except KeyboardInterrupt:  # Ctrl+C before the run folder exists (e.g. at the question)
+        sys.exit("\nAbgebrochen, nichts gespeichert.")
 
 
 if __name__ == "__main__":

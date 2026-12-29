@@ -43,7 +43,7 @@ class FakeClient:
     def generate(self, prompt, options, timeout_seconds):
         self.calls.append((prompt, options))
         item = self.script.pop(0)
-        if isinstance(item, Exception):
+        if isinstance(item, BaseException):  # also KeyboardInterrupt (simulated Ctrl+C)
             raise item
         return {"text": item, "model_version": self.model_version, "response_id": "fake",
                 "finish_reason": "STOP", "tokens": dict(self.tokens)}
@@ -60,10 +60,19 @@ def git_state(dirty=False):
     return {"commit": "0" * 40, "branch": "test", "dirty": dirty, "changed_files": []}
 
 
-def run(folder, client, **changes):
-    """One run with the fake client: no question, no waiting, output in folder."""
+def run(folder, client, sleeps=None, **changes):
+    """One run with the fake client: no question, output in folder.
+
+    Nothing really waits: the waiting times are only appended to sleeps.
+    """
+    sleeps = [] if sleeps is None else sleeps
     return run_case(config(**changes), client, git_state(), results_dir=folder,
-                    confirm=lambda question: True, retry_waits=[0], sleep=lambda seconds: None)
+                    confirm=lambda question: True, sleep=sleeps.append)
+
+
+# Text as the framework reports a Gemini overload (see the E4 trial run)
+OVERLOAD_ERROR = RuntimeError("Gemini chat request failed: 503 UNAVAILABLE. "
+                              "This model is currently experiencing high demand.")
 
 
 def rep_info(run_dir, number=1):
@@ -135,12 +144,14 @@ def check_4(folder):
 
 
 def check_5(folder):
-    errors = [ConnectionError("503 UNAVAILABLE")] * 3
-    run_dir = run(folder, FakeClient(errors), repetitions=1, max_retries=2)
+    # Since E4b: a non-overload API error has 2 new attempts (other_waits_s: [5, 15])
+    errors = [ConnectionError("connection reset")] * 3
+    run_dir = run(folder, FakeClient(errors), repetitions=1)
     info = rep_info(run_dir)
     summary = json.loads((run_dir / "summary.json").read_text(encoding="utf-8"))
-    return check("5 dreimal Fehler bei max_retries: 2 -> Wiederholung fehlgeschlagen gespeichert",
+    return check("5 dreimal sonstiger Fehler -> Wiederholung fehlgeschlagen gespeichert",
                  info["status"] == "failed" and len(info["attempts"]) == 3
+                 and all(a["error_type"] == "other_error" for a in info["attempts"])
                  and summary["failed_repetitions"] == 1
                  and (run_dir / "rep_01" / "validation.txt").exists(),
                  f"Status {info['status']}, Versuche {len(info['attempts'])}")
@@ -199,15 +210,68 @@ def check_10(folder):
                  f"Kosten {info['cost_usd']} (erwartet {expected}), Warnung {noted}")
 
 
+def check_11(folder):
+    sleeps = []
+    run_dir = run(folder, FakeClient([OVERLOAD_ERROR, OVERLOAD_ERROR, VALID_ANSWER]),
+                  sleeps=sleeps, repetitions=1)
+    attempts = rep_info(run_dir)["attempts"]
+    kinds = [a["error_type"] for a in attempts]
+    waits = [a["wait_before_seconds"] for a in attempts]
+    return check("11 (a) zweimal 503, dann gültig -> 3 Versuche, Wartezeiten 30 und 60 s",
+                 len(attempts) == 3 and kinds == ["overload", "overload", None]
+                 and waits == [None, 30, 60] and sleeps == [30, 60]
+                 and rep_info(run_dir)["valid"],
+                 f"Arten {kinds}, Wartezeiten {waits}, gewartet {sleeps}")
+
+
+def check_12(folder):
+    sleeps = []
+    run_dir = run(folder, FakeClient(["this is not JSON", VALID_ANSWER]), sleeps=sleeps,
+                  repetitions=1)
+    attempts = rep_info(run_dir)["attempts"]
+    return check("12 (b) Antwortfehler -> Wartezeit aus other_waits_s (5 s)",
+                 attempts[0]["error_type"] == "response_error"
+                 and attempts[1]["wait_before_seconds"] == 5 and sleeps == [5],
+                 f"Art {attempts[0]['error_type']}, gewartet {sleeps}")
+
+
+def check_13():
+    raw = yaml.safe_load(CONFIG_FILE.read_text(encoding="utf-8"))
+    raw["max_retries"] = 2
+    try:
+        prepare_config(raw)
+        message = ""
+    except ConfigError as error:
+        message = str(error)
+    return check("13 (c) alte Konfiguration mit max_retries -> Fehlermeldung",
+                 "max_retries" in message and "retry" in message, message)
+
+
+def check_14(folder):
+    sleeps = []
+    client = FakeClient([VALID_ANSWER, KeyboardInterrupt()])
+    run_dir = run(folder, client, sleeps=sleeps, repetitions=3)
+    summary = json.loads((run_dir / "summary.json").read_text(encoding="utf-8"))
+    statuses = [row["status"] for row in summary["per_repetition"]]
+    info = rep_info(run_dir, 2)
+    return check("14 (d) Abbruch in Wiederholung 2 -> summary.json mit aborted; Pause 10 s",
+                 summary["run_status"] == "aborted" and statuses == ["valid", "aborted"]
+                 and summary["aborted_repetitions"] == 1
+                 and info["attempts"][0]["outcome"] == "aborted"
+                 and sleeps == [10] and not (run_dir / "rep_03").exists(),
+                 f"Lauf {summary['run_status']}, Status {statuses}, gewartet {sleeps}")
+
+
 def main():
     results = [check_1()]
     with tempfile.TemporaryDirectory() as temporary:
         folder = Path(temporary)
         for check_function in [check_2, check_3, check_4, check_5, check_6, check_7, check_9,
-                               check_10]:
+                               check_10, check_11, check_12, check_14]:
             print(f"--- {check_function.__name__}")
             results.append(check_function(folder))
     results.append(check_8())
+    results.append(check_13())
 
     failed = results.count(False)
     print(f"\n{len(results) - failed} von {len(results)} ok")

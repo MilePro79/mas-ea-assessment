@@ -19,8 +19,13 @@ temperature: 1.0           # always sent; null is not allowed. Google recommends
                            # for Gemini 3 (lower values can cause loops or worse results)
 seed: 42                   # sent as seed in the generation config
 repetitions: 3             # same case n times -> results/<run_id>/rep_01 ... rep_03
-max_retries: 2             # extra attempts on API error, timeout or invalid JSON
-timeout_seconds: 300
+pause_between_repetitions_s: 10
+# Waiting times before new attempts; each entry allows one new attempt.
+# Both lists are counted separately (stage E4b).
+retry:
+  overload_waits_s: [30, 60, 120, 240]   # 503 UNAVAILABLE, 429 RESOURCE_EXHAUSTED
+  other_waits_s: [5, 15]                 # invalid JSON, timeout, other API errors
+timeout_seconds: 600       # about 55'000 input tokens plus thinking, under load
 # json_mode: response_mime_type=application/json, no schema sent to the API.
 # The structure comes only from the prompt (output schema).
 output_mode: json_mode

@@ -156,3 +156,32 @@ Prüfung Reproduzierbarkeit (nur gelesen, Paket agent-framework-gemini 1.0.0b261
 - Verfasser, 29.12.2026: Paketnamen (`agent-framework-core`, `agent-framework-gemini`, `google-genai`) so in Ordnung; Zeitüberschreitung so in Ordnung, fehlende Tokens im Protokoll vermerken.
 **Ergebnis / Test:** Ohne LLM-Aufruf. `tests/check_e4_repro.py` → 10 von 10 ok; `check_e1.py` 18 von 18, `check_e2_validate.py` 17 von 17, `check_e3_rules.py` 10 von 10 ok. Kostenschätzung neu: ca. 0.158 USD je Aufruf, 0.474 USD für 3 Wiederholungen (Input ca. 55'297 Token geschätzt, Output angenommen 10'000 Token).
 **Offen:** (1) Preise Gemini API vs. Vertex AI für 3.6-flash abgleichen; Cache-Lesepreis nachtragen, sobald belegt. (2) Commit durch den Verfasser, danach Probelauf mit `e4_v1_repro.yaml` nach Freigabe.
+
+## 2026-12-30 00:05 – E4b Wartezeiten und Zeitgrenze
+**Etappe:** E4 (E4b)
+**Anlass:** Erster Probelauf mit `e4_v1_repro.yaml` am 29.12.2026, 23.50 Uhr: Wiederholung 1 → Versuch 1 und 2 «503 UNAVAILABLE – model is currently experiencing high demand», Versuch 3 Zeitüberschreitung nach 300 s; Status `failed`. Lauf danach vom Verfasser mit Ctrl+C in Wiederholung 2 abgebrochen, ohne `summary.json`. Die Wartezeiten (5 s, 15 s) waren für Überlastung zu kurz, die Zeitgrenze von 300 s für ca. 55'000 Token Input mit Denkphase unter Last zu knapp.
+**Was:**
+- `src/mas_assess/run_v1.py`: Fehlerarten je Versuch (`error_type`): `overload` (503 UNAVAILABLE, 429 RESOURCE_EXHAUSTED), `timeout`, `response_error` (ungültiges JSON), `other_error` (übrige API-Fehler). Neuer Konfigurationsblock `retry` mit `overload_waits_s` (Standard [30, 60, 120, 240]) und `other_waits_s` (Standard [5, 15]); jeder Versuch protokolliert zusätzlich `wait_before_seconds`. `max_retries` entfällt; eine Konfiguration mit `max_retries` wird mit Hinweis auf `retry` abgelehnt. Neuer Parameter `pause_between_repetitions_s` (Standard 10). Ctrl+C: die laufende Wiederholung wird mit Status `aborted` gespeichert (eigener `run_info.yaml`, abgebrochener Versuch mit `outcome: aborted`), `summary.json` enthält neu `run_status` (`completed` | `aborted`), `repetitions_started` und `aborted_repetitions`. Ctrl+C vor dem Lauf-Ordner (z. B. bei der Kostenfrage) endet mit kurzer Meldung statt Fehlertext.
+- `config/runs/e4_v1_repro.yaml`: `max_retries` ersetzt durch Block `retry`, `pause_between_repetitions_s: 10`, `timeout_seconds: 600`.
+- `tests/check_e4_repro.py`: Prüfungen 11–14 neu; Prüfung 5 angepasst (dreimal sonstiger Fehler statt 503, ohne `max_retries`). Der Ersatz-Client kann einen Abbruch (KeyboardInterrupt) simulieren; Wartezeiten werden nur aufgezeichnet, nicht echt gewartet.
+**Warum:** Befund des ersten Probelaufs (siehe Anlass); ein Lauf mit mehreren Wiederholungen soll bei vorübergehender Überlastung nicht scheitern und bei Abbruch trotzdem auswertbar bleiben.
+**Entscheide:**
+- Die beiden Listen werden **getrennt gezählt**: höchstens 4 Neuversuche wegen Überlastung und zusätzlich höchstens 2 wegen anderer Fehler, also höchstens 7 Versuche je Wiederholung. Beispiel Probelauf neu: 503 → 30 s → 503 → 60 s → Zeitüberschreitung → 5 s → nächster Versuch.
+- Überlastung wird erkannt am Statuscode (429/503) oder am Statuswort (UNAVAILABLE, RESOURCE_EXHAUSTED) im Fehler oder in einem davon umhüllten Fehler (das Framework verpackt den Gemini-Fehler in eine eigene Ausnahme).
+- Fehlt der Block `retry` oder eine der Listen, gelten die Standardwerte; unbekannte Einträge im Block werden abgelehnt (Schutz vor Tippfehlern). Eine leere Liste bedeutet: keine Neuversuche für diese Fehlerart.
+- Die Pause gilt vor jeder Wiederholung ausser der ersten, unabhängig vom Ergebnis der vorherigen.
+- Bei einem abgebrochenen Lauf ist der Nenner der Label-Stabilität die Zahl der **begonnenen** Wiederholungen (die abgebrochene zählt als abweichend); `repetitions` nennt weiterhin die geplante Zahl.
+**Ergebnis / Test:** Ohne LLM-Aufruf. `tests/check_e4_repro.py` → 14 von 14 ok, u. a. (a) zweimal 503, dann gültig → 3 Versuche, Wartezeiten 30 und 60 s; (b) ungültiges JSON → 5 s aus `other_waits_s`; (c) `max_retries` → Fehlermeldung; (d) Abbruch in Wiederholung 2 → `summary.json` mit `run_status: aborted`, Wiederholung 2 `aborted`, Wiederholung 3 nicht begonnen, Pause 10 s aufgezeichnet. `check_e1.py` 18 von 18, `check_e2_validate.py` 17 von 17, `check_e3_rules.py` 10 von 10 ok.
+**Offen:** (1) Ob Ctrl+C unter Windows während eines laufenden Gemini-Aufrufs sofort greift, ist nur mit dem Ersatz-Client geprüft; beim nächsten echten Lauf beobachten. (2) Höchstdauer einer Wiederholung im ungünstigsten Fall: höchstens 3 Versuche können in die Zeitgrenze laufen (erster Versuch plus 2 aus `other_waits_s`), also 3 × 600 s plus 470 s Wartezeit plus 4 rasch zurückgewiesene Überlastungs-Versuche, rund 38 Minuten; Verfasser entscheidet, ob das tragbar ist. (3) Commit durch den Verfasser, danach erneuter Probelauf nach Freigabe.
+
+## 2026-12-30 00:09 – E4b offene Fragen geklärt
+**Etappe:** E4 (E4b)
+**Was:** Keine Code-Änderung. Antworten des Verfassers zu den offenen Fragen aus «E4b Wartezeiten und Zeitgrenze» festgehalten (als eigener Eintrag, da das Journal nur ergänzt wird).
+**Warum:** Abschluss der offenen Punkte von E4b vor dem Commit.
+**Entscheide:**
+- Verfasser, 30.12.2026: Die Wartezeit-Listen werden getrennt gezählt (höchstens 4 Neuversuche wegen Überlastung plus 2 wegen anderer Fehler, höchstens 7 Versuche je Wiederholung). Bestätigt.
+- Verfasser, 30.12.2026: Eine Wiederholung darf im ungünstigsten Fall rund 38 Minuten dauern (3 × 600 s Zeitgrenze plus 470 s Wartezeit). Tragbar, bleibt so.
+- Verfasser, 30.12.2026: Bei einem abgebrochenen Lauf ist der Nenner der Label-Stabilität die Zahl der begonnenen Wiederholungen; die abgebrochene zählt als abweichend. Bestätigt.
+- Verfasser, 30.12.2026: Ctrl+C während eines echten Gemini-Aufrufs wird beim nächsten echten Lauf beobachtet; vorerst keine Änderung.
+**Ergebnis / Test:** Keine Prüfung nötig (nur Journal).
+**Offen:** Commit durch den Verfasser, danach erneuter Probelauf mit `e4_v1_repro.yaml` nach Freigabe; dabei das Verhalten von Ctrl+C beobachten.
