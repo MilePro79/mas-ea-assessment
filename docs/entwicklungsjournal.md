@@ -117,3 +117,42 @@ Prüfung Reproduzierbarkeit (nur gelesen, Paket agent-framework-gemini 1.0.0b261
 - Verfasser, 29.12.2026: Noch keine V1-Läufe über die Gruppe A; zuerst folgt Etappe E4 (Reproduzierbarkeit).
 **Ergebnis / Test:** keine Prüfung nötig (keine Code-Änderung).
 **Offen:** Auftrag für E4 folgt.
+
+## 2026-12-29 23:20 – E4 Reproduzierbarkeit und Robustheit
+**Etappe:** E4
+**Was:**
+- Neu `src/mas_assess/llm_client.py`: `make_client(config)` wählt den Client nach `provider` (nur `gemini`; sonst Fehlermeldung). Der Gemini-Aufruf (bisher in `run_v1.py`) liefert eine einheitliche Antwort (Text, gemeldete Modellversion, Response-ID, Finish Reason, Tokens). Prüft, ob der Client `temperature` und `seed` weitergeben kann.
+- Neu `src/mas_assess/repro.py`: Code-Stand (Commit, Branch, `dirty`, geänderte Dateien in `src/`, `prompts/`, `schemas/`, `config/`, inkl. neuer Dateien), SHA-256 von Text und Dateien, Paketversionen.
+- `src/mas_assess/run_v1.py` neu aufgebaut: Konfiguration prüfen und Standardwerte ergänzen (`provider` gemini, `temperature` 0, `seed` 42, `repetitions` 1, `max_retries` 2; `null` abgelehnt); `model` aus der Konfiguration, `GOOGLE_MODEL` nur noch als Ersatz mit Warnung; Abbruch bei nicht committeten Änderungen, Option `--allow-dirty`; eine Kostenabfrage für alle Wiederholungen; je Wiederholung Ordner `rep_nn/` mit `raw_response.txt`, `validation.txt`, `output.json`, `rules_result.json`, `run_info.yaml`; Neuversuche mit Wartezeit 5 s / 15 s; `summary.json` im Lauf-Ordner. `prompt.txt` einmal im Lauf-Ordner (gleich für alle Wiederholungen).
+- `src/mas_assess/loader.py`: `input_files(config)` listet die gelesenen Eingabedateien (gleiche Schalter wie beim Laden). `src/mas_assess/prompt_builder.py`: Prompt-Dateien als Konstanten (`PROMPT_FILES`), Inhalt des Prompts unverändert.
+- Neu `config/runs/e4_v1_repro.yaml` (m-a1-base, text_only, `gemini-3.6-flash`, 3 Wiederholungen), neu `tests/check_e4_repro.py` (8 Prüfungen mit Ersatz-Client, ohne Netz).
+**Warum:** Vorgabe des Betreuers (gleiche Anfrage mit gleichem Fall → gleiches Resultat, nachvollziehbar) und Befunde aus E2 (Temperatur nicht gesendet, Modell-Alias 3.5 → 3.6), offene Punkte aus E0 (Wiederholung bei 503) und E3a.
+**Entscheide:**
+- Neuversuch nur bei API-Fehler, Zeitüberschreitung oder ungültigem JSON. Gültiges JSON, das das Schema verletzt, wird **nicht** wiederholt: Ob das Modell das Schema einhält, ist Teil der Messung (Entscheid 09.12.2026, `json_mode`). Status je Wiederholung: `valid`, `invalid` (Schemafehler) oder `failed` (alle Versuche gescheitert).
+- Rohantworten gescheiterter Versuche mit ungültigem JSON bleiben als `attempt_<n>_raw_response.txt` erhalten. Tokens und Kosten sind die Summe über alle Versuche (jeder Versuch wird verrechnet); je Versuch zusätzlich einzeln im Protokoll.
+- Stabilität des Labels (`rule_label_agreement`): Anteil der Wiederholungen mit dem häufigsten Regel-Label; Nenner sind alle Wiederholungen, eine fehlgeschlagene oder ungültige Wiederholung zählt also als abweichend.
+- Prüfsummen: SHA-256 des vollständigen Prompts, jeder Eingabedatei (Originalbytes vor der Bereinigung) und jeder Prompt-Datei.
+- Paket `agent-framework` ist nicht als eigenes Paket installiert; protokolliert werden `agent-framework-core`, `agent-framework-gemini`, `google-genai`.
+- Ob der Client `seed` unterstützt, wird vor dem Lauf geprüft (Feld in `GenerateContentConfig` vorhanden: ja). Ob das *Modell* den Seed beachtet, lässt sich nicht vorab prüfen; ein Seed gilt bei LLM-Anbietern in der Regel nur als «best effort» (für Gemini nicht nachgeprüft). Der Probelauf mit 3 Wiederholungen zeigt, wie stabil die Antworten tatsächlich sind.
+- Annahme für die Kostenschätzung von 5'000 auf 10'000 Output-Token erhöht (Befund E2: Denk-Token zählen als Output).
+- `config/runs/e2_v1_single.yaml` bleibt unverändert (dokumentiert den E2-Lauf); mit dem neuen Code wird sie wegen `temperature: null` abgelehnt.
+- Abbruch bei `dirty` prüft nur `src/`, `prompts/`, `schemas/`, `config/`; Änderungen in `tests/` und `docs/` (z. B. dieses Journal) verhindern keinen Lauf.
+**Ergebnis / Test:** Ohne LLM-Aufruf. `tests/check_e4_repro.py` → 8 von 8 ok (Lauf-Ordner im temporären Verzeichnis, nicht in `results/`). `check_e1.py` → 18 von 18 ok, `check_e2_validate.py` → 17 von 17 ok, `check_e3_rules.py` → 10 von 10 ok. Kommandozeile: mit nicht committeten Änderungen Abbruch mit Liste der Dateien (Exit-Code 1); E2-Konfiguration → «'temperature: null' ist nicht erlaubt». `GenerateContentConfig` nimmt temperature 0, seed 42, thinking_level MEDIUM an. Prompt m-a1-base text_only: 221'187 Zeichen, ca. 55'297 Token (Schätzung).
+**Offen:** (1) Kein Preis für `gemini-3.6-flash` in `config/prices.yaml` → Kosten «unbekannt»; Preis vom Verfasser nachtragen (Quelle, Datum). (2) Wert der Temperatur (0) nach Prüfung der Gemini-Dokumentation bestätigen. (3) Bei einer Zeitüberschreitung bricht nur das Warten ab; ob der Aufruf trotzdem verrechnet wird, ist unbekannt (Tokens fehlen dann). (4) Nächster Schritt: Commit durch den Verfasser, danach echter Probelauf mit `e4_v1_repro.yaml` (3 Wiederholungen, kostenpflichtig, nach Freigabe).
+
+## 2026-12-29 23:40 – E4 Entscheide zu Temperatur, Preis und Zeitüberschreitung
+**Etappe:** E4
+**Was:**
+- `src/mas_assess/run_v1.py`: Standard-Temperatur 1.0 statt 0 (wird weiterhin immer gesendet und protokolliert; Seed 42 bleibt). `actual_cost`: ist der Cache-Lesepreis unbekannt (`null`), werden Cache-Token zum Input-Preis gerechnet; die Kosten sind dann eine Obergrenze, und im Protokoll steht eine Warnung. Bei Zeitüberschreitung steht im Protokoll, dass die Tokens dieses Versuchs unbekannt und nicht in den Kosten enthalten sind.
+- `config/runs/e4_v1_repro.yaml`: `temperature: 1.0`.
+- `config/prices.yaml`: neuer Eintrag `gemini-3.6-flash` (input 1.50, output 7.50 USD pro 1M Token, `cache_read: null`).
+- `tests/check_e4_repro.py`: Prüfungen 9 (Standard-Temperatur 1.0; Vermerk fehlender Tokens bei Zeitüberschreitung) und 10 (unbekannter Cache-Lesepreis → Obergrenze mit Warnung).
+**Warum:** Klärung der offenen Punkte (1)–(3) des Eintrags «E4 Reproduzierbarkeit und Robustheit».
+**Entscheide:**
+- Verfasser, 29.12.2026: Entscheide 1–3 des E4-Eintrags bestätigt (kein Neuversuch bei Schemafehlern; Nenner der Label-Stabilität sind alle Wiederholungen; Output-Annahme 10'000 Token).
+- Verfasser, 29.12.2026: Temperatur-Standard 1.0. Google empfiehlt für Gemini 3 ausdrücklich 1.0; Werte unter 1.0 können zu Schleifen oder schlechterer Leistung führen. Der Vergleich 1.0 gegen einen tieferen Wert folgt in der Pilotstudie.
+- Verfasser, 29.12.2026: Preis `gemini-3.6-flash` = Standardpreis ab 1.1.2027 (1.50 / 7.50 USD pro 1M Token); Quelle Google Cloud Vertex AI Pricing (Einführungspreis 0.75 / 3.75 bis 31.12.2026), abgerufen am 29.12.2026. Cache-Lesepreis nicht belegt → `null`.
+- Hinweis: Die Läufe nutzen die Gemini API (`GOOGLE_API_KEY`), nicht Vertex AI; der Eintrag für 3.5-flash stammt aus der Preisliste der Gemini API. Ob die Preise beider Kanäle gleich sind, ist nicht geprüft.
+- Verfasser, 29.12.2026: Paketnamen (`agent-framework-core`, `agent-framework-gemini`, `google-genai`) so in Ordnung; Zeitüberschreitung so in Ordnung, fehlende Tokens im Protokoll vermerken.
+**Ergebnis / Test:** Ohne LLM-Aufruf. `tests/check_e4_repro.py` → 10 von 10 ok; `check_e1.py` 18 von 18, `check_e2_validate.py` 17 von 17, `check_e3_rules.py` 10 von 10 ok. Kostenschätzung neu: ca. 0.158 USD je Aufruf, 0.474 USD für 3 Wiederholungen (Input ca. 55'297 Token geschätzt, Output angenommen 10'000 Token).
+**Offen:** (1) Preise Gemini API vs. Vertex AI für 3.6-flash abgleichen; Cache-Lesepreis nachtragen, sobald belegt. (2) Commit durch den Verfasser, danach Probelauf mit `e4_v1_repro.yaml` nach Freigabe.

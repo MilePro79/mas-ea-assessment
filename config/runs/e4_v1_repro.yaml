@@ -1,0 +1,26 @@
+# Stage E4: V1 single agent, same case repeated to check reproducibility
+variant: v1
+case_group: A
+case_folder: m-a1-base
+format: text_only        # text_only | text_svg | text_mermaid
+include_context_diagram: false
+# false removes from the component descriptions: all "Architecture-board
+# considerations" sections and chapters 12 and 14 (checklists)
+include_board_considerations: false
+include_product_sections_12_13: false
+
+# Model call
+provider: gemini           # only gemini is built in; unknown provider -> error
+model: gemini-3.6-flash    # requested model; the API's model_version is logged too
+                           # (GOOGLE_MODEL in .env is only a fallback, with warning)
+reasoning_effort: medium   # Gemini: sent as thinking_config.thinking_level
+                           # (minimal|low|medium|high|xhigh)
+temperature: 1.0           # always sent; null is not allowed. Google recommends 1.0
+                           # for Gemini 3 (lower values can cause loops or worse results)
+seed: 42                   # sent as seed in the generation config
+repetitions: 3             # same case n times -> results/<run_id>/rep_01 ... rep_03
+max_retries: 2             # extra attempts on API error, timeout or invalid JSON
+timeout_seconds: 300
+# json_mode: response_mime_type=application/json, no schema sent to the API.
+# The structure comes only from the prompt (output schema).
+output_mode: json_mode

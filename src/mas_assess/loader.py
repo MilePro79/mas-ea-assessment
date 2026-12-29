@@ -159,6 +159,29 @@ def load_case(config):
     return case
 
 
+def input_files(config):
+    """Return the paths (relative to data/input/) that load_context and load_case read.
+
+    Used to log a SHA-256 checksum of each input file. Must follow the same
+    switches as load_context and load_case.
+    """
+    files = [GUARDRAILS_FILE, PRINCIPLES_FILE, PRODUCT_FILE, COMPONENTS_FILE]
+    if config["include_context_diagram"]:
+        files.append(CONTEXT_DIAGRAM_FILE)
+
+    folder = config["case_folder"]
+    file_start = f"{config['case_group']}/{folder}/{folder}"
+    files.append(f"{file_start}-description.md")
+    extension = DIAGRAM_EXTENSIONS[config["format"]]
+    if extension:
+        for state in ["baseline", "transition", "target"]:
+            relative_path = f"{file_start}-{state}{extension}"
+            if state == "transition" and not input_path(relative_path).exists():
+                continue
+            files.append(relative_path)
+    return files
+
+
 def has_heading(text, heading_start):
     """True if a heading line starts with heading_start (outside code blocks)."""
     try:

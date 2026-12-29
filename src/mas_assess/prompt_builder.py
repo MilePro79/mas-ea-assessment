@@ -15,6 +15,14 @@ from mas_assess.loader import PROJECT_ROOT, load_case, load_context
 PROMPTS_DIR = PROJECT_ROOT / "prompts"
 RESULTS_DIR = PROJECT_ROOT / "results"
 
+# Prompt files of variant V1 (relative to prompts/), in prompt order
+READING_GUIDE_FILE = "common/01_reading_guide.md"
+LABEL_RULE_FILE = "common/02_label_rule.md"
+LIMITS_FILE = "common/03_limits.md"
+OUTPUT_SCHEMA_FILE = "common/04_output_schema.md"
+TASK_FILE = "v1/task.md"
+PROMPT_FILES = [READING_GUIDE_FILE, LABEL_RULE_FILE, LIMITS_FILE, OUTPUT_SCHEMA_FILE, TASK_FILE]
+
 
 def read_prompt(relative_path):
     return (PROMPTS_DIR / relative_path).read_text(encoding="utf-8")
@@ -31,12 +39,12 @@ def build_parts(config):
     case_title = case["number"].upper()
 
     parts = [
-        ("READING GUIDE", read_prompt("common/01_reading_guide.md")),
+        ("READING GUIDE", read_prompt(READING_GUIDE_FILE)),
         ("GUARDRAILS", context["guardrails"]),
         ("PRINCIPLES", context["principles"]),
-        ("LABEL RULE", read_prompt("common/02_label_rule.md")),
-        ("LIMITS", read_prompt("common/03_limits.md")),
-        ("OUTPUT SCHEMA", read_prompt("common/04_output_schema.md")),
+        ("LABEL RULE", read_prompt(LABEL_RULE_FILE)),
+        ("LIMITS", read_prompt(LIMITS_FILE)),
+        ("OUTPUT SCHEMA", read_prompt(OUTPUT_SCHEMA_FILE)),
         ("PRODUCT DESCRIPTION", context["product"]),
         ("COMPONENT DESCRIPTIONS", context["components"]),
         ("CONTEXT DIAGRAM", context["context_diagram"]),
@@ -44,7 +52,7 @@ def build_parts(config):
         (f"{case_title}: BASELINE DIAGRAM", case["baseline_diagram"]),
         (f"{case_title}: TRANSITION STATE DIAGRAM", case["transition_diagram"]),
         (f"{case_title}: TARGET DIAGRAM", case["target_diagram"]),
-        ("TASK", read_prompt("v1/task.md")),
+        ("TASK", read_prompt(TASK_FILE)),
     ]
     # Parts that are switched off are None and are left out.
     # Each text gets its separator heading, e.g. "=== GUARDRAILS ===".
