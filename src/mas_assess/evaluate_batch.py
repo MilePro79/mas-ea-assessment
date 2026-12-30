@@ -1,0 +1,416 @@
+"""Evaluate a saved batch run against the ground truth (stage E5a).
+
+Start: uv run python -m mas_assess.evaluate_batch results/<batch_id>
+
+Separate from the run (L5): only this program and evaluate_run.py read
+data/ground_truth/. Reads batch_summary.json and every rep_nn/ folder of the
+batch, uses evaluate_case (evaluate.py) per case x format x repetition and
+writes into the batch folder:
+  evaluation_batch.json  all values
+  evaluation_batch.csv   one line per case x format x repetition
+  evaluation_batch.md    short summary in German, one table per format
+"""
+
+import argparse
+import csv
+import io
+import json
+from collections import Counter
+from itertools import combinations
+from pathlib import Path
+
+import yaml
+
+from mas_assess.evaluate import evaluate_case, evaluate_runs, load_ground_truth, mean, ratio
+from mas_assess.rules import binary, guardrail_states, load_catalog, validate_ids
+
+
+# ---------------------------------------------------------------- one repetition
+
+def built_in_guardrail(gt_row):
+    """Guardrail of the built-in error and its modality (SHALL | SHOULD), or (None, None)."""
+    constraint = gt_row["constraint"]
+    if not constraint:
+        return None, None
+    return gt_row["guardrail"] or constraint.split("/")[0], gt_row["modalitaet"] or None
+
+
+def evaluate_repetition(case, format_name, rep_dir, gt_row, catalog):
+    """One line: case x format x repetition. Not evaluated if the answer is not valid."""
+    info = yaml.safe_load((rep_dir / "run_info.yaml").read_text(encoding="utf-8"))
+    guardrail, modality = built_in_guardrail(gt_row)
+    row = {
+        "case": case,
+        "format": format_name,
+        "repetition": info["repetition"],
+        "status": info["status"],
+        "evaluated": False,
+        "gt_label_binary": gt_row["label_binaer"],
+        "gt_label_3": gt_row["label_3"],
+        "built_in_guardrail": guardrail,
+        "built_in_modality": modality,
+    }
+    output_file = rep_dir / "output.json"
+    if info["status"] != "valid" or not output_file.exists():
+        return row  # failed, invalid or aborted: no values
+
+    output = json.loads(output_file.read_text(encoding="utf-8"))
+    result = evaluate_case(output, gt_row, catalog)
+    states = guardrail_states(output, catalog)  # assessed guardrails (known IDs only)
+    reported = set(result["reported_guardrails"])
+    found = guardrail in reported if guardrail else None
+    model_label_binary = binary(output["label"])
+    row.update({
+        "evaluated": True,
+        "rule_label": result["rule_label"],
+        "rule_label_binary": result["rule_label_binary"],
+        "label_binary_correct": result["label_binary_correct"],  # rule label
+        "label_3_match": result["label_3_match"],
+        "model_label": output["label"],
+        "model_label_binary": model_label_binary,
+        "model_label_binary_correct": model_label_binary == gt_row["label_binaer"],
+        "tp": result["tp"], "fp": result["fp"], "fn": result["fn"],
+        "recall": result["recall"], "precision": result["precision"], "f1": result["f1"],
+        "level_b_score": result["level_b_score"],
+        # built-in error found? Only for a built-in SHALL violation; a built-in
+        # SHOULD violation (e.g. m-a1-v05) is reported separately
+        "built_in_shall_found": found if modality == "SHALL" else None,
+        "built_in_should_found": found if modality == "SHOULD" else None,
+        "guardrails_checked": len(states),
+        "constraints_checked": sum(s["constraints_checked"] for s in states.values()),
+        "checked_guardrails": sorted(states),
+        "expected_guardrails": result["expected_guardrails"],
+        "reported_guardrails": result["reported_guardrails"],
+        "false_alarm_guardrails": sorted(reported - set(result["expected_guardrails"])),
+        "id_errors": len(validate_ids(output, catalog)),
+    })
+    return row
+
+
+# ---------------------------------------------------------------- key figures
+
+def jaccard(first, second):
+    """Jaccard index |A ∩ B| / |A ∪ B|; two empty sets count as equal (1.0)."""
+    first, second = set(first), set(second)
+    if not first and not second:
+        return 1.0
+    return len(first & second) / len(first | second)
+
+
+def mean_pairwise_jaccard(sets):
+    """Mean Jaccard index over all pairs; None with fewer than two sets."""
+    pairs = list(combinations(sets, 2))
+    if not pairs:
+        return None
+    return round(sum(jaccard(a, b) for a, b in pairs) / len(pairs), 3)
+
+
+def agreement(labels):
+    """Share of repetitions with the most frequent label. Denominator: all repetitions,
+    a repetition without label (failed, invalid, aborted) counts as not matching (as in E4)."""
+    known = [label for label in labels if label is not None]
+    if not known:
+        return None
+    return round(Counter(known).most_common(1)[0][1] / len(labels), 3)
+
+
+def stability(rows):
+    """Stability per case x format with more than one repetition."""
+    groups = {}
+    for row in rows:
+        groups.setdefault((row["case"], row["format"]), []).append(row)
+    result = []
+    for (case, format_name), group in groups.items():
+        if len(group) < 2:
+            continue
+        evaluated = [row for row in group if row["evaluated"]]
+        result.append({
+            "case": case,
+            "format": format_name,
+            "repetitions": len(group),
+            "evaluated": len(evaluated),
+            "rule_label_agreement": agreement([row.get("rule_label") for row in group]),
+            "model_label_agreement": agreement([row.get("model_label") for row in group]),
+            # mean over the pairs of evaluated repetitions
+            "jaccard_checked_guardrails": mean_pairwise_jaccard(
+                [row["checked_guardrails"] for row in evaluated]),
+            "jaccard_reported_guardrails": mean_pairwise_jaccard(
+                [row["reported_guardrails"] for row in evaluated]),
+        })
+    return result
+
+
+def found_count(rows, key):
+    """(found, applicable) for built_in_shall_found or built_in_should_found."""
+    values = [row[key] for row in rows if row[key] is not None]
+    return sum(values), len(values)
+
+
+def aggregate(rows, stability_rows):
+    """Key figures over a set of rows (e.g. all rows of one format)."""
+    evaluated = [row for row in rows if row["evaluated"]]
+    figures = evaluate_runs(evaluated) if evaluated else {}
+    model_correct = sum(row["model_label_binary_correct"] for row in evaluated)
+    shall_found, shall_total = found_count(evaluated, "built_in_shall_found")
+    should_found, should_total = found_count(evaluated, "built_in_should_found")
+    return {
+        "repetitions": len(rows),
+        "evaluated": len(evaluated),
+        "not_evaluated": len(rows) - len(evaluated),
+        "rule_label_accuracy": figures.get("label_binary_share_correct"),
+        "rule_label_correct": figures.get("label_binary_correct", 0),
+        "model_label_accuracy": ratio(model_correct, len(evaluated)),
+        "model_label_correct": model_correct,
+        "tp": figures.get("tp", 0), "fp": figures.get("fp", 0), "fn": figures.get("fn", 0),
+        "recall_micro": figures.get("recall_micro"),
+        "recall_macro": figures.get("recall_macro"),
+        "precision_micro": figures.get("precision_micro"),
+        "precision_macro": figures.get("precision_macro"),
+        "f1_micro": figures.get("f1_micro"),
+        "f1_macro": figures.get("f1_macro"),
+        "level_b_score_mean": figures.get("level_b_score_mean"),
+        "false_alarms": figures.get("fp", 0),  # = FP on level A
+        "built_in_shall_found": shall_found, "built_in_shall_total": shall_total,
+        "built_in_should_found": should_found, "built_in_should_total": should_total,
+        "guardrails_checked_mean": mean(row["guardrails_checked"] for row in evaluated),
+        "stability": {
+            "combinations": len(stability_rows),
+            "rule_label_agreement_mean": mean(s["rule_label_agreement"] for s in stability_rows),
+            "jaccard_checked_guardrails_mean": mean(
+                s["jaccard_checked_guardrails"] for s in stability_rows),
+            "jaccard_reported_guardrails_mean": mean(
+                s["jaccard_reported_guardrails"] for s in stability_rows),
+        } if stability_rows else None,
+    }
+
+
+# ---------------------------------------------------------------- the whole batch
+
+def evaluate_batch(batch_dir, ground_truth=None, catalog=None):
+    """Evaluate all repetitions of a batch. Returns the result (dict); writes nothing."""
+    batch_dir = Path(batch_dir)
+    summary = json.loads((batch_dir / "batch_summary.json").read_text(encoding="utf-8"))
+    ground_truth = load_ground_truth() if ground_truth is None else ground_truth
+    catalog = load_catalog() if catalog is None else catalog
+
+    missing = sorted({entry["case"] for entry in summary["combinations"]} - set(ground_truth))
+    if missing:
+        raise ValueError(f"Keine Ground Truth für: {', '.join(missing)}")
+
+    rows = []
+    for entry in summary["combinations"]:
+        combination_dir = batch_dir / entry["folder"]
+        if not combination_dir.exists():
+            continue  # not started
+        for rep_dir in sorted(combination_dir.glob("rep_*")):
+            if (rep_dir / "run_info.yaml").exists():
+                rows.append(evaluate_repetition(entry["case"], entry["format"], rep_dir,
+                                                ground_truth[entry["case"]], catalog))
+
+    stability_rows = stability(rows)
+    formats = list(dict.fromkeys(entry["format"] for entry in summary["combinations"]))
+    per_format = {
+        name: aggregate([r for r in rows if r["format"] == name],
+                        [s for s in stability_rows if s["format"] == name])
+        for name in formats
+    }
+    return {
+        "batch_id": summary["batch_id"],
+        "batch_status": summary["batch_status"],
+        "model_requested": summary["model_requested"],
+        "repetitions": summary["repetitions"],
+        "formats": formats,
+        "per_format": per_format,
+        "overall": aggregate(rows, stability_rows),
+        "stability": stability_rows,
+        "rows": rows,
+    }
+
+
+# ---------------------------------------------------------------- output files
+
+CSV_COLUMNS = [
+    "case", "format", "repetition", "status", "evaluated", "gt_label_binary", "gt_label_3",
+    "rule_label", "rule_label_binary", "label_binary_correct", "label_3_match",
+    "model_label", "model_label_binary", "model_label_binary_correct",
+    "built_in_guardrail", "built_in_modality", "built_in_shall_found", "built_in_should_found",
+    "tp", "fp", "fn", "recall", "precision", "f1", "level_b_score",
+    "guardrails_checked", "constraints_checked", "id_errors",
+    "checked_guardrails", "reported_guardrails", "false_alarm_guardrails",
+]
+
+
+def to_csv(rows):
+    """One line per case x format x repetition; lists joined with ';'."""
+    buffer = io.StringIO()
+    writer = csv.DictWriter(buffer, fieldnames=CSV_COLUMNS, extrasaction="ignore",
+                            lineterminator="\n")
+    writer.writeheader()
+    for row in rows:
+        writer.writerow({key: ";".join(value) if isinstance(value, list) else value
+                         for key, value in row.items()})
+    return buffer.getvalue()
+
+
+def text(value):
+    """Value for the Markdown tables: '–' for None, numbers with 3 decimals."""
+    if value is None:
+        return "–"
+    if isinstance(value, float):
+        return f"{value:.3f}"
+    return str(value)
+
+
+def yes_no(value):
+    return "–" if value is None else ("ja" if value else "nein")
+
+
+def built_in_text(row):
+    """Column 'eingebaute Guardrail gefunden'."""
+    if not row["evaluated"]:
+        return "–"
+    if row["built_in_modality"] == "SHALL":
+        return f"{yes_no(row['built_in_shall_found'])} ({row['built_in_guardrail']})"
+    if row["built_in_modality"] == "SHOULD":
+        return f"entfällt (kein SHALL); SHOULD {row['built_in_guardrail']}: " \
+               f"{yes_no(row['built_in_should_found'])}"
+    return "entfällt (kein Fehler eingebaut)"
+
+
+def figures_lines(figures):
+    lines = [
+        f"- Ausgewertet: {figures['evaluated']} von {figures['repetitions']} "
+        f"(nicht auswertbar: {figures['not_evaluated']})",
+        f"- Label-Accuracy binär, Regel-Label: {text(figures['rule_label_accuracy'])} "
+        f"({figures['rule_label_correct']} von {figures['evaluated']}); "
+        f"Modell-Label: {text(figures['model_label_accuracy'])} "
+        f"({figures['model_label_correct']} von {figures['evaluated']})",
+        f"- Eingebaute SHALL-Guardrail gefunden: {figures['built_in_shall_found']} von "
+        f"{figures['built_in_shall_total']}; eingebaute SHOULD-Guardrail gefunden: "
+        f"{figures['built_in_should_found']} von {figures['built_in_should_total']}",
+        f"- Ebene A: TP {figures['tp']}, FP {figures['fp']}, FN {figures['fn']}; "
+        f"Recall micro {text(figures['recall_micro'])} / macro {text(figures['recall_macro'])}; "
+        f"Precision micro {text(figures['precision_micro'])} / macro "
+        f"{text(figures['precision_macro'])}; F1 micro {text(figures['f1_micro'])} / macro "
+        f"{text(figures['f1_macro'])}",
+        f"- Fehlalarme (FP): {figures['false_alarms']}; geprüfte Guardrails im Mittel: "
+        f"{text(figures['guardrails_checked_mean'])}",
+    ]
+    stab = figures["stability"]
+    if stab:
+        lines.append(
+            f"- Stabilität ({stab['combinations']} Kombinationen mit mehreren Wiederholungen): "
+            f"gleiches Regel-Label {text(stab['rule_label_agreement_mean'])}; Jaccard geprüfte "
+            f"Guardrails {text(stab['jaccard_checked_guardrails_mean'])}; Jaccard gemeldete "
+            f"Guardrails {text(stab['jaccard_reported_guardrails_mean'])}"
+        )
+    return lines
+
+
+def to_markdown(result):
+    lines = [
+        f"# Auswertung Serienlauf {result['batch_id']}",
+        "",
+        f"Modell: {result['model_requested']}   Wiederholungen je Kombination: "
+        f"{result['repetitions']}   Status des Laufs: {result['batch_status']}",
+        "",
+        "Label binär (Approved / Problematic). «Gefunden» heisst: Die Guardrail ist als "
+        "verletzt oder mit Minor gemeldet (relevante Befunde, wie Ebene A). Fehlalarme = "
+        "gemeldete Guardrails ohne eingebauten Fehler (FP).",
+        "",
+        "## Übersicht",
+        "",
+        "| Format | ausgewertet | Label-Acc. Regel | Label-Acc. Modell | SHALL gefunden | "
+        "Recall micro | Recall macro | Precision micro | Precision macro | Fehlalarme |",
+        "|---|---|---|---|---|---|---|---|---|---|",
+    ]
+    for name in result["formats"]:
+        f = result["per_format"][name]
+        lines.append(
+            f"| {name} | {f['evaluated']}/{f['repetitions']} | {text(f['rule_label_accuracy'])} | "
+            f"{text(f['model_label_accuracy'])} | {f['built_in_shall_found']}/"
+            f"{f['built_in_shall_total']} | {text(f['recall_micro'])} | "
+            f"{text(f['recall_macro'])} | {text(f['precision_micro'])} | "
+            f"{text(f['precision_macro'])} | {f['false_alarms']} |"
+        )
+
+    for name in result["formats"]:
+        lines += ["", f"## Format {name}", "",
+                  "| Fall | Wdh. | Status | Ground Truth | Label (Regel) | Label (Modell) | "
+                  "Eingebaute Guardrail gefunden | Fehlalarme |",
+                  "|---|---|---|---|---|---|---|---|"]
+        for row in [r for r in result["rows"] if r["format"] == name]:
+            if row["evaluated"]:
+                rule = f"{row['rule_label']} ({'richtig' if row['label_binary_correct'] else 'falsch'})"
+                model = (f"{row['model_label']} "
+                         f"({'richtig' if row['model_label_binary_correct'] else 'falsch'})")
+                alarms = (f"{row['fp']}: {', '.join(row['false_alarm_guardrails'])}"
+                          if row["fp"] else "0")
+            else:
+                rule = model = alarms = "–"
+            lines.append(f"| {row['case']} | {row['repetition']} | {row['status']} | "
+                         f"{row['gt_label_binary']} | {rule} | {model} | {built_in_text(row)} | "
+                         f"{alarms} |")
+        lines += ["", "Kennzahlen:", ""] + figures_lines(result["per_format"][name])
+
+    lines += ["", "## Alle Formate zusammen", ""] + figures_lines(result["overall"])
+    if result["stability"]:
+        lines += ["", "## Stabilität je Kombination", "",
+                  "| Fall | Format | Wdh. | gleiches Regel-Label | gleiches Modell-Label | "
+                  "Jaccard geprüft | Jaccard gemeldet |", "|---|---|---|---|---|---|---|"]
+        for s in result["stability"]:
+            lines.append(f"| {s['case']} | {s['format']} | {s['repetitions']} | "
+                         f"{text(s['rule_label_agreement'])} | {text(s['model_label_agreement'])} | "
+                         f"{text(s['jaccard_checked_guardrails'])} | "
+                         f"{text(s['jaccard_reported_guardrails'])} |")
+    return "\n".join(lines) + "\n"
+
+
+def print_short(result):
+    print(f"Auswertung Serienlauf {result['batch_id']} ({result['batch_status']})")
+    print(f"{'Format':<15}{'ausgew.':>9}{'Label Regel':>13}{'Label Modell':>14}{'SHALL gef.':>12}"
+          f"{'Recall mi/ma':>15}{'Prec. mi/ma':>15}{'Fehlalarme':>12}")
+    for name in result["formats"] + ["alle"]:
+        f = result["overall"] if name == "alle" else result["per_format"][name]
+        print(f"{name:<15}{f['evaluated']:>4}/{f['repetitions']:<4}"
+              f"{text(f['rule_label_accuracy']):>13}{text(f['model_label_accuracy']):>14}"
+              f"{str(f['built_in_shall_found']) + '/' + str(f['built_in_shall_total']):>12}"
+              f"{text(f['recall_micro']) + '/' + text(f['recall_macro']):>15}"
+              f"{text(f['precision_micro']) + '/' + text(f['precision_macro']):>15}"
+              f"{f['false_alarms']:>12}")
+    stab = result["overall"]["stability"]
+    if stab:
+        print(f"Stabilität: gleiches Regel-Label {text(stab['rule_label_agreement_mean'])}, "
+              f"Jaccard geprüft {text(stab['jaccard_checked_guardrails_mean'])}, "
+              f"Jaccard gemeldet {text(stab['jaccard_reported_guardrails_mean'])}")
+
+
+def write_outputs(batch_dir, result):
+    batch_dir = Path(batch_dir)
+    files = {
+        "evaluation_batch.json": json.dumps(result, indent=2, ensure_ascii=False) + "\n",
+        "evaluation_batch.csv": to_csv(result["rows"]),
+        "evaluation_batch.md": to_markdown(result),
+    }
+    for name, content in files.items():
+        (batch_dir / name).write_text(content, encoding="utf-8", newline="\n")
+    return [batch_dir / name for name in files]
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Evaluate a batch run against the ground truth")
+    parser.add_argument("batch_dir", help="batch folder, e.g. results/batch_2026-12-30_120000_000")
+    batch_dir = Path(parser.parse_args().batch_dir)
+    if not (batch_dir / "batch_summary.json").exists():
+        raise SystemExit(f"FEHLER: {batch_dir / 'batch_summary.json'} fehlt (kein Serienlauf).")
+    try:
+        result = evaluate_batch(batch_dir)
+    except ValueError as error:
+        raise SystemExit(f"FEHLER: {error}")
+    paths = write_outputs(batch_dir, result)
+    print_short(result)
+    print("Gespeichert: " + ", ".join(str(path) for path in paths))
+
+
+if __name__ == "__main__":
+    main()

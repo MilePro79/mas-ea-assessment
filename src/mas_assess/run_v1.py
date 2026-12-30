@@ -48,16 +48,16 @@ from mas_assess.rules import case_metrics, load_catalog
 from mas_assess.validate import validate_response, validation_report
 
 PRICES_FILE = PROJECT_ROOT / "config" / "prices.yaml"
-# For the cost estimate before the call. E2 showed about 10'000 output tokens
-# (answer plus thinking tokens), so 5'000 was too low.
-ASSUMED_OUTPUT_TOKENS = 10_000
 OUTPUT_MODES = ["json_mode"]  # see config: no schema is sent to the API
 
 # Values used when the run configuration does not set them (stage E4).
 # temperature 1.0: Google recommends 1.0 for Gemini 3; lower values can cause
 # loops or worse results (decision of 29.12.2026, comparison in the pilot study)
+# assumed_output_tokens: output tokens assumed for the cost estimate before the
+# call. The trial run of 30.12.2026 with gemini-3.8-flash showed about 25'000 to
+# 29'000 output tokens incl. thinking tokens, so 10'000 was too low (stage E5a).
 DEFAULTS = {"provider": "gemini", "temperature": 1.0, "seed": 42, "repetitions": 1,
-            "pause_between_repetitions_s": 10}
+            "pause_between_repetitions_s": 10, "assumed_output_tokens": 30_000}
 # Waiting times before new attempts, per kind of error (stage E4b). Each list
 # entry allows one new attempt; the two kinds are counted separately.
 RETRY_DEFAULTS = {
@@ -115,6 +115,9 @@ def prepare_config(raw_config, environ=os.environ):
     if not is_seconds(config["pause_between_repetitions_s"]):
         raise ConfigError("'pause_between_repetitions_s' muss eine Zahl >= 0 sein: "
                           f"{config['pause_between_repetitions_s']!r}")
+    tokens = config["assumed_output_tokens"]
+    if type(tokens) is not int or tokens < 0:
+        raise ConfigError(f"'assumed_output_tokens' muss eine ganze Zahl >= 0 sein: {tokens!r}")
     if config["output_mode"] not in OUTPUT_MODES:
         raise ConfigError(f"Unbekannter output_mode: {config['output_mode']}")
     return config, warnings
@@ -184,8 +187,9 @@ def load_price(model):
     return prices.get(model)
 
 
-def estimated_cost(input_tokens, price):
-    return (input_tokens * price["input"] + ASSUMED_OUTPUT_TOKENS * price["output"]) / 1_000_000
+def estimated_cost(input_tokens, output_tokens, price):
+    """Estimated cost in USD of one call (output_tokens: assumed, incl. thinking)."""
+    return (input_tokens * price["input"] + output_tokens * price["output"]) / 1_000_000
 
 
 def actual_cost(tokens, price):
@@ -388,6 +392,7 @@ def run_repetition(number, client, prompt, options, config, run_dir, context, sl
 
     run_info = {
         "run_id": run_dir.name,
+        "batch_id": context["batch_id"],  # None for a single run (run_v1)
         "repetition": number,
         "variant": config["variant"],
         "started_at": started_at,
@@ -411,6 +416,7 @@ def run_repetition(number, client, prompt, options, config, run_dir, context, sl
         "attempts": attempts,
         "tokens": tokens,  # sum over all attempts
         "price_usd_per_million": price,
+        "cost_estimate": context["cost_estimate"],  # before the call, incl. assumed output
         "cost_usd": cost,
         "warnings": warnings,
         "sizes": context["sizes"],
@@ -433,6 +439,7 @@ def run_repetition(number, client, prompt, options, config, run_dir, context, sl
         "attempts": len(attempts),
         "tokens": tokens,
         "cost_usd": cost,
+        "duration_seconds": duration,
     }
 
 
@@ -455,12 +462,19 @@ def aborted_row(number):
     """Summary row of a repetition that was stopped outside a model call."""
     return {"repetition": number, "status": "aborted", "valid": False, "rule_label": None,
             "model_label": None, "findings": None, "attempts": 0, "tokens": None,
-            "cost_usd": None}
+            "cost_usd": None, "duration_seconds": None}
 
 
-def run_case(config, client, git, config_warnings=(), results_dir=RESULTS_DIR,
-             confirm=ask_confirmation, sleep=time.sleep):
-    """Run all repetitions of one case. Returns the run folder, or None if cancelled."""
+def new_run_id():
+    """Time stamp up to milliseconds, e.g. 2026-12-30_010652_779."""
+    return datetime.now().strftime("%Y-%m-%d_%H%M%S_%f")[:-3]
+
+
+def prepare_case(config, client, git, config_warnings=()):
+    """Build the prompt of one case and estimate the cost. No call, nothing saved.
+
+    Returns a plan (dict) for execute_case. Used by run_case and run_batch.
+    """
     options = chat_options(config)
     warnings = list(config_warnings)
     if git["dirty"]:
@@ -469,10 +483,38 @@ def run_case(config, client, git, config_warnings=(), results_dir=RESULTS_DIR,
         warnings.append(f"Option '{name}' wird vom Client nicht unterstützt und nicht gesendet")
         del options[name]
 
-    # 1. Build the prompt (same order as in E1) and checksums
+    # Build the prompt (same order as in E1). Diagrams of the chosen format are
+    # part of the prompt, so they are part of the input estimate as well.
     parts = build_parts(config)
     prompt = "".join(text for _, text in parts)
     input_tokens_estimated = estimate_tokens(len(prompt))
+
+    price = load_price(config["model"])
+    if price is None:
+        warnings.append(f"Kein Preis für {config['model']} in config/prices.yaml")
+    output_tokens = config["assumed_output_tokens"]
+    cost_per_call = (round(estimated_cost(input_tokens_estimated, output_tokens, price), 4)
+                     if price else None)
+    return {
+        "options": options,
+        "warnings": warnings,
+        "parts": parts,
+        "prompt": prompt,
+        "price": price,
+        "cost_estimate": {
+            "input_tokens_estimated": input_tokens_estimated,
+            "assumed_output_tokens": output_tokens,
+            "cost_usd_per_call": cost_per_call,  # None if the price is unknown
+        },
+    }
+
+
+def run_case(config, client, git, config_warnings=(), results_dir=RESULTS_DIR,
+             confirm=ask_confirmation, sleep=time.sleep):
+    """Run all repetitions of one case. Returns the run folder, or None if cancelled."""
+    # 1. Build the prompt and estimate the cost
+    plan = prepare_case(config, client, git, config_warnings)
+    estimate = plan["cost_estimate"]
     repetitions = config["repetitions"]
     print(f"Fall: {config['case_folder']}   Format: {config['format']}   "
           f"Anbieter: {config['provider']}   Modell: {config['model']}")
@@ -483,41 +525,57 @@ def run_case(config, client, git, config_warnings=(), results_dir=RESULTS_DIR,
     print(f"Neuversuche: bei Überlastung bis {len(retry['overload_waits_s'])} "
           f"(Wartezeiten {retry['overload_waits_s']} s), sonst bis {len(retry['other_waits_s'])} "
           f"(Wartezeiten {retry['other_waits_s']} s)")
-    print(f"Prompt: {len(prompt):,} Zeichen, ca. {input_tokens_estimated:,} Token (Schätzung)")
-    for warning in warnings:
+    print(f"Prompt: {len(plan['prompt']):,} Zeichen, "
+          f"ca. {estimate['input_tokens_estimated']:,} Token (Schätzung)")
+    for warning in plan["warnings"]:
         print(f"WARNUNG: {warning}")
 
     # 2. Estimated cost for all repetitions and one confirmation
-    price = load_price(config["model"])
-    if price is None:
+    cost = estimate["cost_usd_per_call"]
+    if cost is None:
         print(f"WARNUNG: kein Preis für {config['model']} in config/prices.yaml; Kosten unbekannt.")
-        warnings.append(f"Kein Preis für {config['model']} in config/prices.yaml")
     else:
-        cost = estimated_cost(input_tokens_estimated, price)
         print(
             f"Geschätzte Kosten: {repetitions} × {cost:.3f} = {repetitions * cost:.3f} USD "
-            f"(je Aufruf Input ca. {input_tokens_estimated:,} Token, Output angenommen "
-            f"{ASSUMED_OUTPUT_TOKENS:,} Token; Neuversuche kämen dazu)"
+            f"(je Aufruf Input ca. {estimate['input_tokens_estimated']:,} Token, Output angenommen "
+            f"{estimate['assumed_output_tokens']:,} Token; Neuversuche kämen dazu)"
         )
     if not confirm(f"{repetitions} Aufruf(e) starten?"):
         print("Abgebrochen, kein Aufruf, nichts gespeichert.")
         return None
 
-    # 3. Prepare the run folder (never overwrite a run)
-    run_id = datetime.now().strftime("%Y-%m-%d_%H%M%S_%f")[:-3]
-    run_dir = Path(results_dir) / run_id
-    run_dir.mkdir(parents=True)
+    # 3. Run folder (never overwrite a run), repetitions, summary
+    run_dir = Path(results_dir) / new_run_id()
+    summary = execute_case(config, client, git, plan, run_dir, sleep)
+    print_summary(summary, run_dir)
+    return run_dir
+
+
+def execute_case(config, client, git, plan, run_dir, sleep=time.sleep, batch_id=None):
+    """All repetitions of one case into run_dir (must not exist yet). Returns the summary.
+
+    Writes prompt.txt, rep_nn/ and summary.json. Ctrl+C during the repetitions
+    is caught: the summary then has run_status 'aborted'. Used by run_case and
+    run_batch (batch_id is logged in run_info.yaml and summary.json).
+    """
+    run_dir.mkdir(parents=True)  # fails if the folder already exists
+    run_id = run_dir.name
+    prompt = plan["prompt"]
+    options = plan["options"]
+    repetitions = config["repetitions"]
     save_text(run_dir, "prompt.txt", prompt)  # identical for all repetitions
 
     context = {
         "git": git,
-        "warnings": warnings,
-        "price": price,
+        "batch_id": batch_id,
+        "warnings": plan["warnings"],
+        "price": plan["price"],
+        "cost_estimate": plan["cost_estimate"],
         "prompt_sha256": sha256_text(prompt),
         "prompt_files_sha256": prompt_checksums(PROMPT_FILES),
         "input_files_sha256": input_checksums(input_files(config)),
         "packages": package_versions(),
-        "sizes": measure_parts(parts),
+        "sizes": measure_parts(plan["parts"]),
     }
 
     # 4. Repetitions, with a pause in between. Ctrl+C stops the run, but the
@@ -550,6 +608,7 @@ def run_case(config, client, git, config_warnings=(), results_dir=RESULTS_DIR,
     costs = [row["cost_usd"] for row in rows if row["cost_usd"] is not None]
     summary = {
         "run_id": run_id,
+        "batch_id": batch_id,
         "run_status": "aborted" if aborted else "completed",
         "case_folder": f"{config['case_group']}/{config['case_folder']}",
         "format": config["format"],
@@ -567,12 +626,12 @@ def run_case(config, client, git, config_warnings=(), results_dir=RESULTS_DIR,
         "aborted_repetitions": sum(row["status"] == "aborted" for row in rows),
         "rule_label_most_common": most_common,
         "rule_label_agreement": share,
+        "cost_estimate": plan["cost_estimate"],
         "cost_usd_total": round(sum(costs), 4) if costs else None,
         "per_repetition": rows,
     }
     save_text(run_dir, "summary.json", json.dumps(summary, indent=2, ensure_ascii=False) + "\n")
-    print_summary(summary, run_dir)
-    return run_dir
+    return summary
 
 
 def print_summary(summary, run_dir):
