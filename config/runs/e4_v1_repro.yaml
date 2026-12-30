@@ -11,8 +11,10 @@ include_product_sections_12_13: false
 
 # Model call
 provider: gemini           # only gemini is built in; unknown provider -> error
-model: gemini-3.6-flash    # requested model; the API's model_version is logged too
+model: gemini-3.8-flash    # requested model; the API's model_version is logged too
                            # (GOOGLE_MODEL in .env is only a fallback, with warning)
+# Switched on 2026-12-30: 3.6-flash was repeatedly overloaded (503) on
+# 29/30 Dec 2026; 3.8-flash is GA.
 reasoning_effort: medium   # Gemini: sent as thinking_config.thinking_level
                            # (minimal|low|medium|high|xhigh)
 temperature: 1.0           # always sent; null is not allowed. Google recommends 1.0

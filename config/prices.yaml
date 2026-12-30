@@ -3,6 +3,13 @@
 # cache_read: price for input tokens read from the (implicit) prompt cache.
 #             null = unknown; cached tokens are then charged at the input
 #             price (upper limit) and a warning is logged.
+gemini-3.8-flash:
+  # Standard price from 2027-01-01 (introductory price 0.75 / 3.75 until 2026-12-31)
+  input: 1.50
+  output: 7.50
+  cache_read: null           # unknown, not documented in the source
+  source: Gemini API, "What's new in Gemini 3.8 Flash" and pricing page
+  as_of: 2026-12-30
 gemini-3.6-flash:
   # Standard price from 2027-01-01 (introductory price 0.75 / 3.75 until 2026-12-31)
   input: 1.50

@@ -185,3 +185,15 @@ Prüfung Reproduzierbarkeit (nur gelesen, Paket agent-framework-gemini 1.0.0b261
 - Verfasser, 30.12.2026: Ctrl+C während eines echten Gemini-Aufrufs wird beim nächsten echten Lauf beobachtet; vorerst keine Änderung.
 **Ergebnis / Test:** Keine Prüfung nötig (nur Journal).
 **Offen:** Commit durch den Verfasser, danach erneuter Probelauf mit `e4_v1_repro.yaml` nach Freigabe; dabei das Verhalten von Ctrl+C beobachten.
+
+## 2026-12-30 01:05 – E4c Modellwechsel auf gemini-3.8-flash
+**Etappe:** E4 (E4c)
+**Anlass:** gemini-3.6-flash war am 29./30.12.2026 wiederholt überlastet (503 UNAVAILABLE). gemini-3.8-flash ist allgemein verfügbar (GA). Der Verfügbarkeitstest mit einer Wiederholung liegt im Lauf-Ordner `results/2026-12-30_003959_080` (nicht versioniert).
+**Was:**
+- `config/runs/e4_v1_repro.yaml`: `model` von `gemini-3.6-flash` auf `gemini-3.8-flash`, Kommentar zum Wechsel ergänzt.
+- `config/prices.yaml`: Eintrag `gemini-3.8-flash` mit input 1.50, output 7.50 USD pro 1M Token (Standardpreis ab 01.01.2027; Einführungspreis 0.75 / 3.75 bis 31.12.2026), `cache_read: null`. Quelle: Gemini API, «What's new in Gemini 3.8 Flash» und Preisseite, abgerufen 30.12.2026. Eintrag 3.6-flash bleibt für frühere Läufe erhalten.
+- `config/runs/test_model_38.yaml` gelöscht (war nur für den Verfügbarkeitstest, nie versioniert).
+**Warum:** Der Reproduzierbarkeitslauf E4 mit drei Wiederholungen braucht ein Modell, das nicht laufend überlastet ist.
+**Entscheide:** Modellwechsel auf gemini-3.8-flash (Verfasser, 30.12.2026).
+**Ergebnis / Test:** Ohne LLM-Aufruf. `check_e1.py` 18 von 18, `check_e2_validate.py` 17 von 17, `check_e3_rules.py` 10 von 10, `check_e4_repro.py` 14 von 14 ok.
+**Offen:** (1) Cache-Lesepreis für 3.8-flash nachtragen, sobald belegt. (2) Commit durch den Verfasser, danach E4-Lauf mit `e4_v1_repro.yaml` nach Freigabe.
