@@ -14,14 +14,17 @@ CATALOG = load_catalog()
 GROUND_TRUTH = load_ground_truth()
 
 
-def finding(constraint_id, state="fulfilled", relation=None, severity=None, reason=None):
-    """One hand-made finding; violated findings default to 'design violation'."""
+def finding(constraint_id, state="fulfilled", relation=None, severity=None, reason=None,
+            change_id="default"):
+    """One hand-made finding; violated findings default to 'design violation' and change D1."""
     if state == "violated" and reason is None:
         reason = "design violation"
+    if change_id == "default":
+        change_id = "D1" if state == "violated" else None
     return {
         "guardrail_id": constraint_id.split("/")[0], "constraint_id": constraint_id,
         "stage": "target", "state": state, "reason": reason, "relation": relation,
-        "severity": severity,
+        "change_id": change_id, "severity": severity,
         "evidence": {"source": "text", "location": "Target", "type": "explicit", "quote": "x"},
         "justification": "Invented for the self-check.",
     }
@@ -37,7 +40,9 @@ FIXED = [
 
 
 def output(*extra, label="Approval"):
-    return {"changes": [], "findings": FIXED + list(extra), "hints": [], "label": label,
+    return {"changes": [{"id": "D1", "stage": "target", "element": "component", "kind": "new",
+                         "name": "Example Service", "evidence": "Target"}],
+            "findings": FIXED + list(extra), "hints": [], "label": label,
             "label_justification": "Invented."}
 
 

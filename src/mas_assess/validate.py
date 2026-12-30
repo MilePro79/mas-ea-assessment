@@ -1,13 +1,18 @@
 """Check a model answer against the V1 output schema.
 
-Checked here: structure, allowed values and null rules (JSON schema), and the
+Checked here: structure, allowed values and null rules (JSON schema), the
 screening (stage E5b round 2): exactly one entry for each guardrail of the
-rule set. Whether the guardrail and constraint IDs of the findings exist in the
-rule set is checked later (stage E3, rules.validate_ids).
+rule set, and the change_id of each finding (stage E5b round 3): a given
+value must be the id of a change in "changes". Whether the guardrail and
+constraint IDs of the findings exist in the rule set is checked later (stage
+E3, rules.validate_ids).
 
-In addition, consistency_warnings() compares the screening with the findings.
-A mismatch does not make the answer invalid; it is listed as a warning in
-validation.txt (so we see how often the model does not follow its own screening).
+In addition, two kinds of warnings; they do not make the answer invalid and
+are listed in validation.txt:
+- consistency_warnings() compares the screening with the findings (so we see
+  how often the model does not follow its own screening);
+- change_id_warnings() lists design violations and contradictions without a
+  change_id (E5b round 3).
 
 Start (check a saved answer): uv run python -m mas_assess.validate results/<run>/raw_response.txt
 """
@@ -44,7 +49,33 @@ def validate_response(raw_text, schema_file=SCHEMA_FILE, catalog=None):
         errors.append(f"{location}: {error.message}")
     if not errors:
         errors = screening_errors(data, load_catalog() if catalog is None else catalog)
+        errors += change_id_errors(data)
     return data, errors
+
+
+def change_id_errors(data):
+    """Errors: a change_id that is not the id of a change in "changes"."""
+    change_ids = {change["id"] for change in data["changes"]}
+    errors = []
+    for index, finding in enumerate(data["findings"]):
+        if finding["change_id"] is not None and finding["change_id"] not in change_ids:
+            errors.append(f"findings/{index}: change_id {finding['change_id']} "
+                          f"nicht in changes ({finding['constraint_id']})")
+    return errors
+
+
+def change_id_warnings(data):
+    """Warnings: violated with "design violation" or "contradiction in design" but no change_id.
+
+    None (not an empty list) for answers without the field (runs before E5b round 3).
+    """
+    if any("change_id" not in finding for finding in data["findings"]):
+        return None
+    return [f"{finding['constraint_id']}: {finding['reason']} ohne change_id"
+            for finding in data["findings"]
+            if finding["state"] == "violated"
+            and finding["reason"] in ("design violation", "contradiction in design")
+            and finding["change_id"] is None]
 
 
 def screening_errors(data, catalog):
@@ -97,24 +128,37 @@ def consistency_warnings(data, catalog):
     return warnings
 
 
-def validation_report(errors, warnings=None):
-    """Text for validation.txt. warnings: consistency warnings (None = no screening)."""
+def warning_lines(title, warnings):
+    """Lines for one kind of warnings; none for None (field not in the answer)."""
+    if warnings is None:
+        return []
+    if not warnings:
+        return [f"{title}: keine Warnungen"]
+    return [f"{title}: {len(warnings)} Warnungen"] + [f"- {warning}" for warning in warnings]
+
+
+def validation_report(errors, warnings=None, change_warnings=None):
+    """Text for validation.txt.
+
+    warnings: consistency warnings (None = no screening);
+    change_warnings: change_id warnings (None = no change_id, before E5b round 3).
+    """
     if errors:
         lines = [f"ungültig ({len(errors)} Fehler)"] + [f"- {error}" for error in errors]
         return "\n".join(lines) + "\n"
-    if warnings is None:
-        return "gültig\n"
-    if not warnings:
-        return "gültig\nKonsistenz Vorprüfung – Befunde: keine Warnungen\n"
-    lines = ["gültig", f"Konsistenz Vorprüfung – Befunde: {len(warnings)} Warnungen"]
-    return "\n".join(lines + [f"- {warning}" for warning in warnings]) + "\n"
+    lines = (["gültig"]
+             + warning_lines("Konsistenz Vorprüfung – Befunde", warnings)
+             + warning_lines("Bezug zur Veränderung (change_id)", change_warnings))
+    return "\n".join(lines) + "\n"
 
 
 def main():
     raw_text = Path(sys.argv[1]).read_text(encoding="utf-8")
     data, errors = validate_response(raw_text)
-    warnings = consistency_warnings(data, load_catalog()) if data is not None and not errors else None
-    print(validation_report(errors, warnings), end="")
+    valid = data is not None and not errors
+    warnings = consistency_warnings(data, load_catalog()) if valid else None
+    change_warnings = change_id_warnings(data) if valid else None
+    print(validation_report(errors, warnings, change_warnings), end="")
 
 
 if __name__ == "__main__":

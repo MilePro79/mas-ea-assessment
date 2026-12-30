@@ -11,6 +11,7 @@
       "state": "fulfilled",
       "reason": null,
       "relation": null,
+      "change_id": null,
       "severity": null,
       "evidence": {
         "source": "text",

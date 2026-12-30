@@ -1,19 +1,20 @@
-"""Evaluation against the ground truth (stage E3; assessment criteria v1.4, section 6.3).
+"""Evaluation against the ground truth (stage E3; assessment criteria v1.5, section 6.3).
 
 Evaluation code only: this module reads data/ground_truth/. The agent code
 (loader.py, run_v1.py) never imports it.
 
 Main level A "case x guardrail": TP, FP, FN, recall, precision, F1 per case.
 Level B (partial credit) is reported in addition; the main value stays level A.
+Since E5b round 3, additional notes (missing evidence without change_id) count
+neither on level A nor on level B; they are listed separately.
 """
 
 import csv
 
 from mas_assess.loader import PROJECT_ROOT
-from mas_assess.rules import guardrail_states, relevant, rule_label
+from mas_assess.rules import additional_note, id_error, relevant, rule_label
 
 GROUND_TRUTH_DIR = PROJECT_ROOT / "data" / "ground_truth"
-REPORTED_STATES = ["violated", "fulfilled_with_minor"]
 
 
 def load_ground_truth():
@@ -72,13 +73,21 @@ def evaluate_case(output, gt_row, catalog):
     expected_constraint_ids = expected_constraints(gt_row)
     expected = {c.split("/")[0] for c in expected_constraint_ids}
 
-    states = guardrail_states(output, catalog)
-    reported = {g for g, s in states.items() if s["state"] in REPORTED_STATES}
+    # Level A, "reported": a guardrail with at least one relevant finding (known IDs)
+    # of rule severity Blocker or Major, or Minor from a SHOULD constraint. A Minor
+    # from missing evidence without change_id (additional note) counts neither as
+    # hit nor as false alarm; it is listed separately (decision of the author, 30.12.2026).
+    known = [f for f in output["findings"] if relevant(f) and not id_error(f, catalog)]
+    reported = {f["guardrail_id"] for f in known if not additional_note(f, catalog)}
+    notes = sorted({f["constraint_id"] for f in known if additional_note(f, catalog)})
 
     tp, fp, fn = len(expected & reported), len(reported - expected), len(expected - reported)
     recall, precision = ratio(tp, tp + fn), ratio(tp, tp + fp)
 
-    reported_findings = [f for f in output["findings"] if relevant(f)]
+    # Level B: same rule as level A, additional notes give no partial credit
+    # (decision of the author, 30.12.2026)
+    reported_findings = [f for f in output["findings"]
+                         if relevant(f) and not additional_note(f, catalog)]
     level_b = partial_credit(expected_constraint_ids, reported_findings, catalog)
 
     label, label_binary = rule_label(output, catalog)
@@ -86,6 +95,7 @@ def evaluate_case(output, gt_row, catalog):
         "mockup_id": gt_row["mockup_id"],
         "expected_guardrails": sorted(expected),
         "reported_guardrails": sorted(reported),
+        "additional_notes": notes,  # constraint IDs, see above
         "tp": tp, "fp": fp, "fn": fn,
         "recall": recall, "precision": precision, "f1": f1(recall, precision),
         "level_b": level_b,

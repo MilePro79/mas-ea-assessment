@@ -1,7 +1,7 @@
 """Rules in code (stage E3): severity, guardrail and principle states, rule label.
 
 The code, not the LLM, derives the overall label from the guardrail findings
-(guardrail 7 of CLAUDE.md; assessment criteria v1.4, sections 4.5, 5.1-5.3).
+(guardrail 7 of CLAUDE.md; assessment criteria v1.5, sections 4.5, 5.1-5.3).
 The model's own label and severities are kept and compared, never silently
 overwritten.
 
@@ -113,11 +113,17 @@ def constraint_modality(finding, catalog):
 
 
 def rule_severity(finding, catalog):
-    """Severity by rule 4.5 for a violated finding (None if fulfilled or IDs unknown).
+    """Severity by rule 4.5 (criteria v1.5) for a violated finding (None if fulfilled or IDs unknown).
 
-    SHOULD violated -> Minor. SHALL violated (incl. missing evidence) -> Blocker
-    if the model says Blocker, else Major. Whether something is a Blocker needs
-    judgement (no exception route etc.), so the code takes it from the model.
+    SHOULD violated -> Minor.
+    SHALL violated with "missing evidence" and change_id null (concerns no listed
+    change, e.g. a general process) -> Minor (stage E5b round 3).
+    Every other SHALL violation (design violation, contradiction in design, or
+    missing evidence with a change_id) -> Blocker if the model says Blocker,
+    else Major. Whether something is a Blocker needs judgement (no exception
+    route etc.), so the code takes it from the model.
+    Answers before E5b round 3 have no field change_id: then missing evidence
+    stays Major as before.
     """
     if finding["state"] != "violated":
         return None
@@ -126,7 +132,33 @@ def rule_severity(finding, catalog):
         return None
     if kind == "SHOULD":
         return "Minor"
+    if not concerns_change(finding):
+        return "Minor"
     return "Blocker" if finding["severity"] == "Blocker" else "Major"
+
+
+def concerns_change(finding):
+    """False only for "missing evidence" with change_id null; True otherwise.
+
+    True also if the field change_id is absent (answers before E5b round 3).
+    """
+    if finding["reason"] != "missing evidence" or "change_id" not in finding:
+        return True
+    return finding["change_id"] is not None
+
+
+def additional_note(finding, catalog):
+    """True for a violated SHALL constraint with "missing evidence" and change_id null.
+
+    Rule severity Minor (rule 4.5, criteria v1.5). In the evaluation against the
+    ground truth (levels A and B) it counts neither as hit nor as false alarm
+    and gives no partial credit, but is
+    reported separately as "Zusatzhinweis" (decision of the author, 30.12.2026).
+    Never True for answers without change_id (before E5b round 3).
+    """
+    return (finding["state"] == "violated"
+            and constraint_modality(finding, catalog) == "SHALL"
+            and not concerns_change(finding))
 
 
 def relevant(finding):
@@ -262,11 +294,25 @@ def severity_deviations(output, catalog):
     return deviations
 
 
+def missing_evidence_counts(output):
+    """(with change_id, without change_id) over all violated "missing evidence" findings.
+
+    (None, None) for answers before E5b round 3 (a finding without the field change_id).
+    """
+    missing = [f for f in output["findings"]
+               if f["state"] == "violated" and f["reason"] == "missing evidence"]
+    if any("change_id" not in f for f in output["findings"]):
+        return None, None
+    without = sum(1 for f in missing if f["change_id"] is None)
+    return len(missing) - without, without
+
+
 def case_metrics(output, catalog):
     """All key figures of one case, as stored in rules_result.json."""
     severities = relevant_severities(output, catalog)
     violated = [f for f in output["findings"] if f["state"] == "violated"]
     missing = [f for f in violated if f["reason"] == "missing evidence"]
+    with_change, without_change = missing_evidence_counts(output)
     label, label_binary = rule_label(output, catalog)
     deviations = severity_deviations(output, catalog)
     guardrails = guardrail_states(output, catalog)
@@ -281,6 +327,9 @@ def case_metrics(output, catalog):
         "relevant_minor": severities.count("Minor"),
         # share of violated findings with reason "missing evidence" (None if nothing violated)
         "missing_evidence_share": round(len(missing) / len(violated), 3) if violated else None,
+        # E5b round 3: missing evidence with / without a change_id (None before round 3)
+        "missing_evidence_with_change": with_change,
+        "missing_evidence_without_change": without_change,
         "hints": output["hints"],
         "severity_deviation_count": len(deviations),
         "severity_deviations": deviations,

@@ -58,9 +58,12 @@ constraint covers, mark the constraint as "violated" with the reason
   that can be accepted neither as technical debt nor as a formal exception; or
   a missing rationale or missing alternatives, so that no decision is possible.
 - Major: every other violated SHALL constraint, including those on security,
-  identity, data, integration and hosting, and every "missing evidence" on a
-  touched guardrail.
-- Minor: a violated SHOULD constraint.
+  identity, data, integration and hosting; and every "missing evidence" that
+  concerns a listed change ("change_id" given).
+- Minor: a violated SHOULD constraint; and a "missing evidence" on a SHALL
+  constraint that concerns no listed change ("change_id" null): a general
+  process or organisation-wide practice that this change does not introduce
+  or alter. Report it; it does not affect the label.
 
 ## 7. Aggregation
 - A guardrail is violated if at least one of its SHALL constraints is violated.

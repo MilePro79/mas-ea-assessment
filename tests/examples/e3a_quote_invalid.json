@@ -11,6 +11,7 @@
       "state": "violated",
       "reason": "missing evidence",
       "relation": "newly violated",
+      "change_id": "D1",
       "severity": "Major",
       "evidence": {
         "source": "text",
@@ -27,6 +28,7 @@
       "state": "violated",
       "reason": "design violation",
       "relation": "newly violated",
+      "change_id": "D1",
       "severity": "Blocker",
       "evidence": {
         "source": "diagram",

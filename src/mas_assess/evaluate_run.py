@@ -42,6 +42,7 @@ def main():
     print(f"Fall: {mockup_id}")
     print(f"Erwartet verletzt: {result['expected_guardrails'] or '-'}")
     print(f"Gemeldet verletzt: {result['reported_guardrails'] or '-'}")
+    print(f"Zusatzhinweise (weder Treffer noch Fehlalarm): {result['additional_notes'] or '-'}")
     print(
         f"TP {result['tp']}  FP {result['fp']}  FN {result['fn']}  "
         f"Recall {result['recall']}  Precision {result['precision']}  F1 {result['f1']}"

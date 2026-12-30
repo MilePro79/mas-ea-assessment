@@ -25,6 +25,7 @@ code fences.
       "state": "fulfilled | violated",
       "reason": "design violation | missing evidence | contradiction in design | null",
       "relation": "newly violated | resolved | persisting and touched | persisting and not touched | null",
+      "change_id": "D1 | D2 | ... | null",
       "severity": "Blocker | Major | Minor | null",
       "evidence": {
         "source": "text | diagram",
@@ -50,6 +51,11 @@ Rules for the fields:
 - "reason" and "severity" are given only if "state" is "violated"; otherwise null.
 - "relation" is given if "state" is "violated", and "resolved" may be given for a
   fulfilled constraint that was violated in the baseline; otherwise null.
+- "change_id": for a violated constraint, the id of the change from "changes"
+  that introduces or alters what the constraint addresses (an element,
+  interface, data flow, data store or hosting of the change). null if the
+  violated constraint concerns no listed change, for example a general process
+  or an organisation-wide practice. For a fulfilled constraint, null.
 - "type": "explicit" if the design states it directly, "derived" if you
   concluded it from several passages.
 - "quote": copy a short passage (at most about 25 words) word for word from

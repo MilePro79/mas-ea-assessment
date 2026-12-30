@@ -60,7 +60,7 @@
       "additionalProperties": false,
       "required": [
         "guardrail_id", "constraint_id", "stage", "state", "reason",
-        "relation", "severity", "evidence", "justification"
+        "relation", "change_id", "severity", "evidence", "justification"
       ],
       "properties": {
         "guardrail_id": { "type": "string", "pattern": "^G-[A-Z]{3}\\.[0-9]{2}$" },
@@ -73,6 +73,10 @@
             "newly violated", "resolved", "persisting and touched",
             "persisting and not touched", null
           ]
+        },
+        "change_id": {
+          "description": "Stage E5b round 3: id of the change in 'changes' that the violated constraint concerns, or null. Whether the id exists in 'changes' is checked in validate.py, not here.",
+          "anyOf": [{ "type": "string", "pattern": "^D[0-9]+$" }, { "const": null }]
         },
         "severity": { "enum": ["Blocker", "Major", "Minor", null] },
         "evidence": {

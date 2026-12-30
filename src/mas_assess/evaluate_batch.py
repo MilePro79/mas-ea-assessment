@@ -22,7 +22,9 @@ from pathlib import Path
 import yaml
 
 from mas_assess.evaluate import evaluate_case, evaluate_runs, load_ground_truth, mean, ratio
-from mas_assess.rules import binary, guardrail_states, load_catalog, validate_ids
+from mas_assess.rules import (
+    binary, guardrail_states, load_catalog, missing_evidence_counts, validate_ids,
+)
 from mas_assess.validate import consistency_warnings
 
 
@@ -106,6 +108,14 @@ def evaluate_repetition(case, format_name, rep_dir, gt_row, catalog):
         "id_errors": len(validate_ids(output, catalog)),
     })
     row.update(screening_values(output, guardrail, catalog))
+    # E5b round 3: missing evidence with / without a change_id (None before round 3)
+    with_change, without_change = missing_evidence_counts(output)
+    row.update({"missing_evidence_with_change": with_change,
+                "missing_evidence_without_change": without_change})
+    # additional notes: count neither as hit nor as false alarm (None before round 3)
+    old = with_change is None
+    row.update({"additional_notes": None if old else len(result["additional_notes"]),
+                "additional_note_constraints": None if old else result["additional_notes"]})
     return row
 
 
@@ -177,6 +187,8 @@ def aggregate(rows, stability_rows):
     should_found, should_total = found_count(evaluated, "built_in_should_found")
     screened, screened_total = found_count(evaluated, "built_in_screened")
     with_screening = [row for row in evaluated if row["consistency_warnings"] is not None]
+    with_change_ids = [row for row in evaluated
+                       if row["missing_evidence_without_change"] is not None]
     return {
         "repetitions": len(rows),
         "evaluated": len(evaluated),
@@ -202,6 +214,13 @@ def aggregate(rows, stability_rows):
         "screening_touched_mean": mean(row["screening_touched"] for row in evaluated),
         "built_in_screened": screened, "built_in_screened_total": screened_total,
         "consistency_warnings_total": sum(row["consistency_warnings"] for row in with_screening),
+        # change_id (E5b round 3): only repetitions whose answer has the field
+        "with_change_id": len(with_change_ids),
+        "missing_evidence_with_change_total": sum(
+            row["missing_evidence_with_change"] for row in with_change_ids),
+        "missing_evidence_without_change_total": sum(
+            row["missing_evidence_without_change"] for row in with_change_ids),
+        "additional_notes_total": sum(row["additional_notes"] for row in with_change_ids),
         "stability": {
             "combinations": len(stability_rows),
             "rule_label_agreement_mean": mean(s["rule_label_agreement"] for s in stability_rows),
@@ -266,6 +285,8 @@ CSV_COLUMNS = [
     "tp", "fp", "fn", "recall", "precision", "f1", "level_b_score",
     "guardrails_checked", "constraints_checked", "id_errors",
     "screening_touched", "built_in_screened", "built_in_screening_reason", "consistency_warnings",
+    "missing_evidence_with_change", "missing_evidence_without_change",
+    "additional_notes", "additional_note_constraints",
     "checked_guardrails", "reported_guardrails", "false_alarm_guardrails",
 ]
 
@@ -317,6 +338,22 @@ def screening_text(row):
     return f"{yes_no(row['built_in_screened'])} ({row['built_in_guardrail']}): {reason}"
 
 
+def missing_text(row):
+    """Column 'fehlende Nachweise ohne Bezug zur Veränderung': 'n von m' ('–' without change_id)."""
+    without = row.get("missing_evidence_without_change")
+    if without is None:
+        return "–"
+    return f"{without} von {without + row['missing_evidence_with_change']}"
+
+
+def notes_text(row):
+    """Column 'Zusatzhinweise': 'n: list of constraints' ('–' without change_id)."""
+    count = row.get("additional_notes")
+    if count is None:
+        return "–"
+    return f"{count}: {', '.join(row['additional_note_constraints'])}" if count else "0"
+
+
 def figures_lines(figures):
     lines = [
         f"- Ausgewertet: {figures['evaluated']} von {figures['repetitions']} "
@@ -346,6 +383,16 @@ def figures_lines(figures):
         )
     else:
         lines.append("- Vorprüfung: – (keine Antwort mit screening)")
+    if figures["with_change_id"]:
+        lines.append(
+            f"- Fehlende Nachweise ({figures['with_change_id']} Antworten mit change_id): "
+            f"mit Bezug zur Veränderung {figures['missing_evidence_with_change_total']}, "
+            f"ohne Bezug (Minor) {figures['missing_evidence_without_change_total']}; "
+            f"Zusatzhinweise (relevant, weder Treffer noch Fehlalarm) "
+            f"{figures['additional_notes_total']}"
+        )
+    else:
+        lines.append("- Fehlende Nachweise mit / ohne Bezug: – (keine Antwort mit change_id)")
     stab = figures["stability"]
     if stab:
         lines.append(
@@ -364,9 +411,11 @@ def to_markdown(result):
         f"Modell: {result['model_requested']}   Wiederholungen je Kombination: "
         f"{result['repetitions']}   Status des Laufs: {result['batch_status']}",
         "",
-        "Label binär (Approved / Problematic). «Gefunden» heisst: Die Guardrail ist als "
-        "verletzt oder mit Minor gemeldet (relevante Befunde, wie Ebene A). Fehlalarme = "
-        "gemeldete Guardrails ohne eingebauten Fehler (FP).",
+        "Label binär (Approved / Problematic). «Gefunden» heisst: Die Guardrail ist mit "
+        "Blocker oder Major gemeldet, oder mit Minor aus einem SHOULD-Constraint (relevante "
+        "Befunde, wie Ebene A). Fehlalarme = gemeldete Guardrails ohne eingebauten Fehler "
+        "(FP). Zusatzhinweise = relevante fehlende Nachweise ohne Bezug zur Veränderung "
+        "(Minor); sie zählen weder als Treffer noch als Fehlalarm.",
         "",
         "## Übersicht",
         "",
@@ -388,8 +437,10 @@ def to_markdown(result):
         lines += ["", f"## Format {name}", "",
                   "| Fall | Wdh. | Status | Ground Truth | Label (Regel) | Label (Modell) | "
                   "Eingebaute Guardrail gefunden | Vorprüfung: eingebaute Guardrail berührt | "
-                  "berührt markiert | Konsistenz-Warnungen | Fehlalarme |",
-                  "|---|---|---|---|---|---|---|---|---|---|---|"]
+                  "berührt markiert | Konsistenz-Warnungen | "
+                  "fehlende Nachweise ohne Bezug zur Veränderung | Fehlalarme | "
+                  "Zusatzhinweise |",
+                  "|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
         for row in [r for r in result["rows"] if r["format"] == name]:
             if row["evaluated"]:
                 rule = f"{row['rule_label']} ({'richtig' if row['label_binary_correct'] else 'falsch'})"
@@ -402,7 +453,8 @@ def to_markdown(result):
             lines.append(f"| {row['case']} | {row['repetition']} | {row['status']} | "
                          f"{row['gt_label_binary']} | {rule} | {model} | {built_in_text(row)} | "
                          f"{screening_text(row)} | {text(row.get('screening_touched'))} | "
-                         f"{text(row.get('consistency_warnings'))} | {alarms} |")
+                         f"{text(row.get('consistency_warnings'))} | "
+                         f"{missing_text(row)} | {alarms} | {notes_text(row)} |")
         lines += ["", "Kennzahlen:", ""] + figures_lines(result["per_format"][name])
 
     lines += ["", "## Alle Formate zusammen", ""] + figures_lines(result["overall"])

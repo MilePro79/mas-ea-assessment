@@ -166,6 +166,7 @@ def finding(constraint_id, violated):
         "stage": "target", "state": "violated" if violated else "fulfilled",
         "reason": "contradiction" if violated else None,
         "relation": "newly violated" if violated else None,
+        "change_id": "D1" if violated else None,
         "severity": "Major" if violated else None,
         "evidence": {"source": "text", "location": "Target State Description",
                      "type": "explicit", "quote": "invented"},

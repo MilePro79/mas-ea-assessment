@@ -28,13 +28,14 @@ VALID = {
     "screening": full_screening(),
     "findings": [
         {"guardrail_id": "G-CAP.01", "constraint_id": "G-CAP.01/C1", "stage": "target",
-         "state": "fulfilled", "reason": None, "relation": None, "severity": None,
+         "state": "fulfilled", "reason": None, "relation": None, "change_id": None,
+         "severity": None,
          "evidence": {"source": "text", "location": "Target", "type": "explicit",
                       "quote": "The service reuses the existing platform."},
          "justification": "Stated."},
         {"guardrail_id": "G-EVO.04", "constraint_id": "G-EVO.04/C2", "stage": "target",
          "state": "violated", "reason": "missing evidence", "relation": "newly violated",
-         "severity": "Major",
+         "change_id": "D1", "severity": "Major",
          "evidence": {"source": "text", "location": "Target", "type": "derived",
                       "quote": None},
          "justification": "No decision record."},
@@ -94,6 +95,14 @@ CASES = [
      broken(lambda d: d["screening"][0].update(touched="yes")), False),
     ("screening: reason leer (E5b)",
      broken(lambda d: d["screening"][0].update(reason="")), False),
+    # E5b round 3: change_id
+    ("change_id fehlt (E5b R3)", broken(lambda d: d["findings"][1].pop("change_id")), False),
+    ("change_id falsches Format (E5b R3)",
+     broken(lambda d: d["findings"][1].update(change_id="Change 1")), False),
+    ("change_id nicht in changes (E5b R3)",
+     broken(lambda d: d["findings"][1].update(change_id="D9")), False),
+    ("missing evidence mit change_id null (E5b R3)",
+     broken(lambda d: d["findings"][1].update(change_id=None)), True),
 ]
 
 
