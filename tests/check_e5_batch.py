@@ -17,11 +17,13 @@ from pathlib import Path
 
 import yaml
 
+from check_e2_validate import full_screening
 from check_e4_repro import VALID_ANSWER, FakeClient, check, git_state
 from mas_assess import run_batch as batch_module
+from mas_assess import validate as validate_module
 from mas_assess.evaluate_batch import evaluate_batch, write_outputs
 from mas_assess.loader import PROJECT_ROOT
-from mas_assess.rules import load_catalog
+from mas_assess.rules import FIXED_GROUP, load_catalog
 from mas_assess.run_batch import BatchInputError, load_batch_config, run_batch
 
 CONFIG_FILE = PROJECT_ROOT / "config" / "runs" / "e5_v1_gruppe_A.yaml"
@@ -285,11 +287,100 @@ def check_e(folder):
                  f"{stability['rule_label_agreement']}")
 
 
+# ---------------------------------------------------------------- E5b round 2: screening
+
+def answer_with(change):
+    """VALID_ANSWER (with full screening) with one change applied, as text."""
+    data = json.loads(VALID_ANSWER)
+    change(data)
+    return json.dumps(data)
+
+
+def single_run(folder, answer):
+    """Batch with one case and one format; returns (status, text of validation.txt)."""
+    batch_dir = batch(folder, FakeClient([answer]), cases=["m-a1-base"], formats=["text_only"])
+    entry = read_summary(batch_dir)["combinations"][0]
+    report = (batch_dir / entry["folder"] / "rep_01" / "validation.txt").read_text(encoding="utf-8")
+    return entry["status"], report
+
+
+def check_g(folder):
+    status, report = single_run(folder, answer_with(lambda d: d.pop("screening")))
+    return check("g Antwort ohne screening -> ungültig",
+                 status == "invalid" and "screening" in report,
+                 f"Status {status}, {report.splitlines()[:2]}")
+
+
+def check_h(folder):
+    status, report = single_run(folder, answer_with(lambda d: d["screening"].pop()))
+    return check("h screening mit 56 statt 57 Einträgen -> ungültig",
+                 status == "invalid" and "56 Einträge statt 57" in report,
+                 f"Status {status}, {report.splitlines()[:3]}")
+
+
+def check_i(folder):
+    touched = next(g for g in CATALOG if g not in FIXED_GROUP)  # not in the findings
+    answer = answer_with(lambda d: next(e for e in d["screening"]
+                                        if e["guardrail_id"] == touched).update(touched=True))
+    status, report = single_run(folder, answer)
+    return check("i Guardrail touched, aber nicht in findings -> gültig mit Konsistenz-Warnung",
+                 status == "valid" and report.startswith("gültig\n")
+                 and f"- {touched} (berührt): fehlt in findings" in report,
+                 f"Status {status}, {report.splitlines()[:2]}")
+
+
+def screened_output(findings, label, touched):
+    data = output(findings, label)
+    data["screening"] = full_screening(touched=set(FIXED_GROUP) | set(touched))
+    return data
+
+
+def check_j(folder):
+    shall = constraint_of("SHALL", skip=set(FIXED_GROUP))
+    built_in = guardrail_of(shall)
+    problematic = {"label_binary": "Problematic", "label_3": "Conditional Approval"}
+    ground_truth = {case: gt_row(case, shall, "SHALL", **problematic)
+                    for case in ["m-test-screened", "m-test-not-screened", "m-test-old"]}
+    batch_dir = fake_batch(folder, "check_j", {
+        "m-test-screened": [screened_output([finding(shall, True)], "Conditional Approval",
+                                            touched=[built_in])],
+        "m-test-not-screened": [screened_output([finding(shall, False)], "Approval", touched=[])],
+        "m-test-old": [output([finding(shall, True)], "Conditional Approval")],  # no screening
+    })
+    result = evaluate_batch(batch_dir, ground_truth=ground_truth, catalog=CATALOG)
+    rows = {row["case"]: row for row in result["rows"]}
+    yes, no, old = rows["m-test-screened"], rows["m-test-not-screened"], rows["m-test-old"]
+    write_outputs(batch_dir, result)
+    markdown = (batch_dir / "evaluation_batch.md").read_text(encoding="utf-8")
+    figures = result["per_format"]["text_only"]
+    ok = (
+        (yes["built_in_screened"], yes["screening_touched"]) == (True, len(FIXED_GROUP) + 1)
+        and (no["built_in_screened"], no["screening_touched"]) == (False, len(FIXED_GROUP))
+        and old["built_in_screened"] is None and old["consistency_warnings"] is None
+        and yes["consistency_warnings"] > 0  # fixed group not in the findings
+        # m-test-not-screened: built-in guardrail in findings, but not touched -> warning
+        and f"{built_in}: in findings, aber in screening nicht als berührt markiert" in
+        validate_module.consistency_warnings(
+            screened_output([finding(shall, False)], "Approval", touched=[]), CATALOG)
+        and (figures["built_in_screened"], figures["built_in_screened_total"]) == (1, 2)
+        and "Vorprüfung: eingebaute Guardrail berührt" in markdown
+        and f"| ja ({built_in}): invented for the check |" in markdown
+        and f"| nein ({built_in}): invented for the check |" in markdown
+    )
+    old_line = next(line for line in markdown.splitlines() if line.startswith("| m-test-old "))
+    ok = ok and "| – | – | – |" in old_line
+    return check("j Auswertung erkennt «eingebaute Guardrail in der Vorprüfung berührt»; "
+                 "alte Ausgabe ohne screening -> «–»",
+                 ok, f"berührt {figures['built_in_screened']}/{figures['built_in_screened_total']}, "
+                 f"Zeile alt: {old_line}")
+
+
 def main():
     results = []
     with tempfile.TemporaryDirectory() as temporary:
         folder = Path(temporary)
-        for check_function in [check_a, check_b, check_c, check_d, check_e, check_f]:
+        for check_function in [check_a, check_b, check_c, check_d, check_e, check_f,
+                               check_g, check_h, check_i, check_j]:
             print(f"--- {check_function.__name__}")
             results.append(check_function(folder))
 

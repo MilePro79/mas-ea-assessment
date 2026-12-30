@@ -45,7 +45,7 @@ from mas_assess.repro import (
     sha256_text,
 )
 from mas_assess.rules import case_metrics, load_catalog
-from mas_assess.validate import validate_response, validation_report
+from mas_assess.validate import consistency_warnings, validate_response, validation_report
 
 PRICES_FILE = PROJECT_ROOT / "config" / "prices.yaml"
 OUTPUT_MODES = ["json_mode"]  # see config: no schema is sent to the API
@@ -353,7 +353,9 @@ def run_repetition(number, client, prompt, options, config, run_dir, context, sl
         save_text(rep_dir, "validation.txt", f"fehlgeschlagen\n- {attempts[-1]['reason']}\n")
     else:
         save_text(rep_dir, "raw_response.txt", answer["text"])  # unchanged
-        save_text(rep_dir, "validation.txt", validation_report(errors))
+        # consistency screening <-> findings: warnings only, the answer stays valid
+        warnings_consistency = None if errors else consistency_warnings(data, load_catalog())
+        save_text(rep_dir, "validation.txt", validation_report(errors, warnings_consistency))
         status = "invalid" if errors else "valid"
         if status == "valid":
             save_text(rep_dir, "output.json", answer["text"])

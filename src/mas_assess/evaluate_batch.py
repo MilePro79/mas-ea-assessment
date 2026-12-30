@@ -23,9 +23,30 @@ import yaml
 
 from mas_assess.evaluate import evaluate_case, evaluate_runs, load_ground_truth, mean, ratio
 from mas_assess.rules import binary, guardrail_states, load_catalog, validate_ids
+from mas_assess.validate import consistency_warnings
 
 
 # ---------------------------------------------------------------- one repetition
+
+def screening_values(output, guardrail, catalog):
+    """Values of the screening (stage E5b round 2); all None for answers without screening.
+
+    screening_touched: number of guardrails marked as touched;
+    built_in_screened: built-in guardrail marked as touched (None if no error is built in);
+    built_in_screening_reason: the model's reason for the built-in guardrail;
+    consistency_warnings: number of mismatches between screening and findings.
+    """
+    if "screening" not in output:
+        return {"screening_touched": None, "built_in_screened": None,
+                "built_in_screening_reason": None, "consistency_warnings": None}
+    entry = next((e for e in output["screening"] if e["guardrail_id"] == guardrail), None)
+    return {
+        "screening_touched": sum(1 for e in output["screening"] if e["touched"]),
+        "built_in_screened": entry["touched"] if entry else (False if guardrail else None),
+        "built_in_screening_reason": entry["reason"] if entry else None,
+        "consistency_warnings": len(consistency_warnings(output, catalog)),
+    }
+
 
 def built_in_guardrail(gt_row):
     """Guardrail of the built-in error and its modality (SHALL | SHOULD), or (None, None)."""
@@ -84,6 +105,7 @@ def evaluate_repetition(case, format_name, rep_dir, gt_row, catalog):
         "false_alarm_guardrails": sorted(reported - set(result["expected_guardrails"])),
         "id_errors": len(validate_ids(output, catalog)),
     })
+    row.update(screening_values(output, guardrail, catalog))
     return row
 
 
@@ -153,6 +175,8 @@ def aggregate(rows, stability_rows):
     model_correct = sum(row["model_label_binary_correct"] for row in evaluated)
     shall_found, shall_total = found_count(evaluated, "built_in_shall_found")
     should_found, should_total = found_count(evaluated, "built_in_should_found")
+    screened, screened_total = found_count(evaluated, "built_in_screened")
+    with_screening = [row for row in evaluated if row["consistency_warnings"] is not None]
     return {
         "repetitions": len(rows),
         "evaluated": len(evaluated),
@@ -173,6 +197,11 @@ def aggregate(rows, stability_rows):
         "built_in_shall_found": shall_found, "built_in_shall_total": shall_total,
         "built_in_should_found": should_found, "built_in_should_total": should_total,
         "guardrails_checked_mean": mean(row["guardrails_checked"] for row in evaluated),
+        # screening (E5b round 2): only repetitions whose answer has a screening
+        "with_screening": len(with_screening),
+        "screening_touched_mean": mean(row["screening_touched"] for row in evaluated),
+        "built_in_screened": screened, "built_in_screened_total": screened_total,
+        "consistency_warnings_total": sum(row["consistency_warnings"] for row in with_screening),
         "stability": {
             "combinations": len(stability_rows),
             "rule_label_agreement_mean": mean(s["rule_label_agreement"] for s in stability_rows),
@@ -236,6 +265,7 @@ CSV_COLUMNS = [
     "built_in_guardrail", "built_in_modality", "built_in_shall_found", "built_in_should_found",
     "tp", "fp", "fn", "recall", "precision", "f1", "level_b_score",
     "guardrails_checked", "constraints_checked", "id_errors",
+    "screening_touched", "built_in_screened", "built_in_screening_reason", "consistency_warnings",
     "checked_guardrails", "reported_guardrails", "false_alarm_guardrails",
 ]
 
@@ -277,6 +307,16 @@ def built_in_text(row):
     return "entfällt (kein Fehler eingebaut)"
 
 
+def screening_text(row):
+    """Column 'Vorprüfung: eingebaute Guardrail berührt' ('–' without screening)."""
+    if not row["evaluated"] or row["screening_touched"] is None:
+        return "–"
+    if row["built_in_guardrail"] is None:
+        return "entfällt (kein Fehler eingebaut)"
+    reason = (row["built_in_screening_reason"] or "kein Eintrag").replace("|", "/")
+    return f"{yes_no(row['built_in_screened'])} ({row['built_in_guardrail']}): {reason}"
+
+
 def figures_lines(figures):
     lines = [
         f"- Ausgewertet: {figures['evaluated']} von {figures['repetitions']} "
@@ -296,6 +336,16 @@ def figures_lines(figures):
         f"- Fehlalarme (FP): {figures['false_alarms']}; geprüfte Guardrails im Mittel: "
         f"{text(figures['guardrails_checked_mean'])}",
     ]
+    if figures["with_screening"]:
+        lines.append(
+            f"- Vorprüfung ({figures['with_screening']} Antworten mit screening): als berührt "
+            f"markiert im Mittel {text(figures['screening_touched_mean'])}; eingebaute "
+            f"Guardrail berührt {figures['built_in_screened']} von "
+            f"{figures['built_in_screened_total']}; Konsistenz-Warnungen gesamt "
+            f"{figures['consistency_warnings_total']}"
+        )
+    else:
+        lines.append("- Vorprüfung: – (keine Antwort mit screening)")
     stab = figures["stability"]
     if stab:
         lines.append(
@@ -337,8 +387,9 @@ def to_markdown(result):
     for name in result["formats"]:
         lines += ["", f"## Format {name}", "",
                   "| Fall | Wdh. | Status | Ground Truth | Label (Regel) | Label (Modell) | "
-                  "Eingebaute Guardrail gefunden | Fehlalarme |",
-                  "|---|---|---|---|---|---|---|---|"]
+                  "Eingebaute Guardrail gefunden | Vorprüfung: eingebaute Guardrail berührt | "
+                  "berührt markiert | Konsistenz-Warnungen | Fehlalarme |",
+                  "|---|---|---|---|---|---|---|---|---|---|---|"]
         for row in [r for r in result["rows"] if r["format"] == name]:
             if row["evaluated"]:
                 rule = f"{row['rule_label']} ({'richtig' if row['label_binary_correct'] else 'falsch'})"
@@ -350,7 +401,8 @@ def to_markdown(result):
                 rule = model = alarms = "–"
             lines.append(f"| {row['case']} | {row['repetition']} | {row['status']} | "
                          f"{row['gt_label_binary']} | {rule} | {model} | {built_in_text(row)} | "
-                         f"{alarms} |")
+                         f"{screening_text(row)} | {text(row.get('screening_touched'))} | "
+                         f"{text(row.get('consistency_warnings'))} | {alarms} |")
         lines += ["", "Kennzahlen:", ""] + figures_lines(result["per_format"][name])
 
     lines += ["", "## Alle Formate zusammen", ""] + figures_lines(result["overall"])

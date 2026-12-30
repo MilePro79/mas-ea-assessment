@@ -9,7 +9,7 @@ treat it.
 
 ## 2. Which guardrails to assess
 Assess all constraints of:
-- every guardrail that is touched by a change you identified (see task, step 1).
+- every guardrail that is touched by a change you identified (see task, step 1, screening).
   A guardrail is touched if a change concerns an element, an interface, a data
   flow or a topic that the guardrail's statement or keywords address;
 - always this fixed group, for every design: G-CAP.01 Capability Alignment,

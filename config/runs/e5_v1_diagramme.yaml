@@ -26,6 +26,8 @@ retry:
 timeout_seconds: 600
 # Cost estimate before the call: output tokens per call incl. thinking tokens.
 # Trial run of 30.12.2026 with gemini-3.8-flash: about 25'000 to 29'000.
-assumed_output_tokens: 30000
+# E5b round 1: 8'800 to 38'400. Raised for round 2: the screening adds 57
+# entries, more guardrails are assessed, and step 2b checks every verdict again.
+assumed_output_tokens: 45000
 # json_mode: response_mime_type=application/json, no schema sent to the API.
 output_mode: json_mode

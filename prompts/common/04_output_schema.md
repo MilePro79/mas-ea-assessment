@@ -14,6 +14,9 @@ code fences.
       "evidence": "where the change is shown: text section and/or diagram element"
     }
   ],
+  "screening": [
+    {"guardrail_id": "G-XXX.nn", "touched": true, "reason": "one line"}
+  ],
   "findings": [
     {
       "guardrail_id": "G-XXX.nn",
@@ -40,6 +43,7 @@ code fences.
 }
 
 Rules for the fields:
+- "screening": exactly one entry for each of the 57 guardrails, in the order of the rule set.
 - Report every assessed constraint, fulfilled or violated.
 - "stage" is "target" unless the design includes a transition state and the
   change or finding concerns the transition state.

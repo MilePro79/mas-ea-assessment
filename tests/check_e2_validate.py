@@ -8,13 +8,24 @@ import copy
 import json
 import sys
 
+from mas_assess.rules import FIXED_GROUP, load_catalog
 from mas_assess.validate import validate_response
+
+CATALOG = load_catalog()
+
+
+def full_screening(touched=FIXED_GROUP):
+    """Invented screening (E5b round 2): one entry per guardrail of the catalogue, in its order."""
+    return [{"guardrail_id": guardrail_id, "touched": guardrail_id in touched,
+             "reason": "invented for the check"} for guardrail_id in CATALOG]
+
 
 VALID = {
     "changes": [
         {"id": "D1", "stage": "target", "element": "component", "kind": "new",
          "name": "Example Service", "evidence": "Target State Description"}
     ],
+    "screening": full_screening(),
     "findings": [
         {"guardrail_id": "G-CAP.01", "constraint_id": "G-CAP.01/C1", "stage": "target",
          "state": "fulfilled", "reason": None, "relation": None, "severity": None,
@@ -72,6 +83,17 @@ CASES = [
                        d["findings"][1]["evidence"].update(quote="Some text."))), True),
     ("Zitat fehlt ganz (E3a)",
      broken(lambda d: d["findings"][0]["evidence"].pop("quote")), False),
+    # E5b round 2: screening
+    ("screening fehlt (E5b)", broken(lambda d: d.pop("screening")), False),
+    ("screening mit 56 statt 57 Einträgen (E5b)",
+     broken(lambda d: d["screening"].pop()), False),
+    ("screening: eine Guardrail doppelt, eine fehlt (E5b)",
+     broken(lambda d: d["screening"][-1].update(guardrail_id=d["screening"][0]["guardrail_id"])),
+     False),
+    ("screening: touched nicht boolesch (E5b)",
+     broken(lambda d: d["screening"][0].update(touched="yes")), False),
+    ("screening: reason leer (E5b)",
+     broken(lambda d: d["screening"][0].update(reason="")), False),
 ]
 
 

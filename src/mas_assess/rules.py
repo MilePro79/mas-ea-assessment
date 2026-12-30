@@ -19,6 +19,8 @@ from mas_assess.loader import GUARDRAILS_FILE, read_input
 
 RELEVANT_RELATIONS = ["newly violated", "persisting and touched"]
 SEVERITY_ORDER = {"Minor": 1, "Major": 2, "Blocker": 3}  # higher = more severe
+# Always assessed, for every design (prompts/common/02_label_rule.md, section 2)
+FIXED_GROUP = ["G-CAP.01", "G-CAP.03", "G-EVO.04", "G-OPE.01"]
 
 
 # ---------------------------------------------------------------------------

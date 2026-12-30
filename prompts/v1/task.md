@@ -32,9 +32,24 @@ target. It is an optional exception.
 Step 1 – Capture the change. Compare the baseline with the target and, if
 provided, with the transition state as an intermediate step. List every change with stage, element, kind,
 name and evidence. This list decides which guardrails are touched.
+Then screen all 57 guardrails of the rule set, one by one. For each guardrail,
+decide whether it is touched by a change you listed, and give a short reason
+(one line). A guardrail is touched if a change concerns an element, an
+interface, a data flow or a topic that the guardrail's statement, constraints
+or keywords address. If in doubt, mark it as touched: an overlooked violation
+weighs more than an additional check. The guardrails of the fixed group are
+always touched. Assess in Step 2 exactly the guardrails you marked as touched.
 
 Step 2 – Assess. Apply the assessment rules to every touched guardrail and to the
 fixed group. Assess every constraint of these guardrails.
+
+Step 2b – Check your verdicts before you condense. For every SHALL constraint
+you marked as "fulfilled", apply section 4a of the assessment rules again:
+does the quoted passage state the specific object, artefact or measure that
+this constraint requires? If you used the same passage for more than one
+constraint, confirm for each constraint separately that the passage covers its
+specific requirement. Change any verdict that does not pass this check to
+"violated" with the reason "missing evidence".
 
 Step 3 – Condense. Determine the overall label according to section 8 of the
 assessment rules. Report the hints T1 to T3.

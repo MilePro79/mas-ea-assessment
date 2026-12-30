@@ -14,15 +14,19 @@ from pathlib import Path
 
 import yaml
 
+from check_e2_validate import full_screening
 from mas_assess.llm_client import make_client
 from mas_assess.loader import PROJECT_ROOT
 from mas_assess.repro import DirtyWorkingTreeError, check_code_state
 from mas_assess.run_v1 import ConfigError, chat_options, load_config, prepare_config, run_case
 
 CONFIG_FILE = PROJECT_ROOT / "config" / "runs" / "e4_v1_repro.yaml"
-VALID_ANSWER = (PROJECT_ROOT / "tests" / "examples" / "e3a_quote_valid.json").read_text(
-    encoding="utf-8"
-)
+# example answer plus the screening, mandatory since E5b round 2
+VALID_ANSWER = json.dumps({
+    **json.loads((PROJECT_ROOT / "tests" / "examples" / "e3a_quote_valid.json").read_text(
+        encoding="utf-8")),
+    "screening": full_screening(),
+}, indent=2)
 TOKENS = {"input": 1000, "output": 100, "reasoning": 50, "cached": 0, "total": 1150}
 
 
