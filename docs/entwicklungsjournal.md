@@ -335,3 +335,11 @@ Prüfung Reproduzierbarkeit (nur gelesen, Paket agent-framework-gemini 1.0.0b261
 - Verfasser, 30.12.2026: Kriterien (Abschnitt 6.3) zu den Zusatzhinweisen im Projekt-Chat nachgeführt; offener Punkt 1 des vorigen Eintrags erledigt.
 **Ergebnis / Test:** Ohne LLM-Aufruf. `check_e1.py` 18/18, `check_e2_validate.py` 26/26, `check_e3_rules.py` 10/10, `check_e4_repro.py` 14/14, `check_e5_batch.py` 10/10, `check_e5b_severity.py` 7/7 ok. Prüfung (g), Guardrail mit zwei SHALL-Constraints aus dem Katalog: Zusatzhinweis auf dem erwarteten Constraint → Teilpunkte 0.0 (mit `change_id` 1.0); Zusatzhinweis auf einem anderen Constraint derselben Guardrail → 0.0 (mit `change_id` 0.5). Serienlauf E5b Runde 2 im Speicher neu ausgewertet: 12 von 12 auswertbar, unverändert (keine `change_id`).
 **Offen:** (1) Feld `type` («derived») weiterhin offen. (2) Nach dem Lauf: Verfasser prüft, ob `change_id` zutreffend gesetzt ist. (3) Commit durch den Verfasser, danach Serienlauf `e5_v1_diagramme.yaml` nach Freigabe.
+
+## 2026-12-30 22:42 – E5 Schlussprüfung: Konfiguration
+**Etappe:** E5
+**Was:** Neue Lauf-Konfiguration `config/runs/e5_v1_schluss.yaml`, Kopie von `e5_v1_diagramme.yaml` mit `formats: [text_only, text_svg, text_mermaid]`, `repetitions: 3`, angepasstem Kopfkommentar und Startbefehl.
+**Warum:** Schlussprüfung von V1 mit dem Prompt-Stand nach E5b Runde 3: 6 Mockups × 3 Formate × 3 Wiederholungen = 54 Aufrufe.
+**Entscheide:** Verfasser, 30.12.2026: Startbefehl im Kommentar (Zeile 2) zeigt auf die neue Datei. Übrige Einstellungen unverändert wie in `e5_v1_diagramme.yaml`.
+**Ergebnis / Test:** `diff` gegen `e5_v1_diagramme.yaml`: nur Zeilen 1, 2, 7 und 20 verschieden. Kein Lauf.
+**Offen:** Commit durch den Verfasser; danach Lauf nach Freigabe (rund 4,5-fache Kosten gegenüber dem Lauf mit 12 Aufrufen).
