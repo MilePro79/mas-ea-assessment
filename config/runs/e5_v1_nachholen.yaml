@@ -1,0 +1,31 @@
+# Stage E5: V1 single agent, batch over the 6 mockups of group A and 3 formats
+# Start: uv run python -m mas_assess.run_batch --config config/runs/e5_v1_gruppe_A.yaml
+variant: v1
+case_group: A
+# Batch: every case with every format (instead of case_folder and format)
+cases: [m-a1-v01, m-a1-v04, m-a1-v05]
+formats: [text_only, text_svg, text_mermaid]   # text_only | text_svg | text_mermaid
+include_context_diagram: false
+# false removes from the component descriptions: all "Architecture-board
+# considerations" sections and chapters 12 and 14 (checklists)
+include_board_considerations: false
+include_product_sections_12_13: false
+
+# Model call (same settings as e4_v1_repro.yaml)
+provider: gemini           # only gemini is built in; unknown provider -> error
+model: gemini-3.8-flash    # requested model; the API's model_version is logged too
+reasoning_effort: medium   # Gemini: sent as thinking_config.thinking_level
+temperature: 1.0           # always sent; Google recommends 1.0 for Gemini 3
+seed: 42                   # sent as seed in the generation config
+repetitions: 1             # per combination -> <case>__<format>/rep_01
+pause_between_repetitions_s: 10   # also used as pause between two combinations
+# Waiting times before new attempts; each entry allows one new attempt.
+retry:
+  overload_waits_s: [30, 60, 120, 240]   # 503 UNAVAILABLE, 429 RESOURCE_EXHAUSTED
+  other_waits_s: [5, 15]                 # invalid JSON, timeout, other API errors
+timeout_seconds: 600
+# Cost estimate before the call: output tokens per call incl. thinking tokens.
+# Trial run of 30.12.2026 with gemini-3.8-flash: about 25'000 to 29'000.
+assumed_output_tokens: 30000
+# json_mode: response_mime_type=application/json, no schema sent to the API.
+output_mode: json_mode
