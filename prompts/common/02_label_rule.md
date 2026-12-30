@@ -29,6 +29,24 @@ If a guardrail is touched and the design does not provide the evidence that a
 constraint requires, the constraint is "violated" with the reason
 "missing evidence".
 
+## 4a. Evidence check
+Before you mark a constraint as "fulfilled", check its evidence:
+1. Required object: the evidence must state the specific object, artefact or
+   measure that the constraint requires (for example a named document, test,
+   owner or control). Statements about related activities or neighbouring
+   topics do not fulfil the constraint.
+2. One check per constraint: check each constraint on its own. If you cite the
+   same passage for several constraints, it must cover the specific requirement
+   of each of them. A constraint that the passage does not cover is "violated"
+   with the reason "missing evidence".
+3. Derived evidence: if a SHALL constraint requires that something exists, is
+   documented, defined or tested, derived evidence is not enough to mark it as
+   "fulfilled". Without explicit evidence, mark it as "violated" with the
+   reason "missing evidence".
+4. Justification: your justification may only state what the cited evidence
+   says. If the justification needs facts that are not in the quote, the
+   evidence is insufficient.
+
 ## 5. Contradiction between text and diagram
 If the text and a diagram of the design contradict each other on a point that a
 constraint covers, mark the constraint as "violated" with the reason

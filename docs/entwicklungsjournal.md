@@ -222,3 +222,33 @@ Prüfung Reproduzierbarkeit (nur gelesen, Paket agent-framework-gemini 1.0.0b261
 - Prüfung (d)/(e) mit erfundener Ground Truth im Test (IDs dynamisch aus dem Katalog), damit keine Inhalte aus `data/ground_truth/` in eine versionierte Datei gelangen. Prüfung (c) simuliert die fehlende Datei, ohne `data/input/` zu ändern; Prüfung (f) benennt `data/ground_truth/` kurz um und stellt ihn im `finally` zurück, zusätzlich wird geprüft, dass `run_batch` den Auswertungscode nicht importiert.
 **Ergebnis / Test:** Ohne LLM-Aufruf. `tests/check_e5_batch.py` → 6 von 6 ok: (a) 4 Kombinationen, eine Frage, `batch_summary.json` vollständig; (b) Kombination 2 `failed`, übrige `valid`; (c) fehlendes Target-SVG → Abbruch vor dem ersten Aufruf und vor der Frage; (d) TP/FP/FN 3/1/1, SHALL gefunden 2 von 3, SHOULD getrennt; (e) Jaccard geprüft 0.667, gemeldet 0.167, Label-Anteil 0.667; (f) Lauf ohne Ground-Truth-Ordner ok. `check_e1.py` 18/18, `check_e2_validate.py` 17/17, `check_e3_rules.py` 10/10, `check_e4_repro.py` 14/14 ok. Kommandozeile: Abbruch bei nicht committeten Änderungen (Exit-Code 1). Kostenschätzung erster Serienlauf (Prompts gebaut, kein Aufruf): 18 Aufrufe, Input ca. 55'200–58'500 Token je Aufruf (text_only ca. 55'300, text_mermaid ca. 56'700, text_svg ca. 58'500), Output angenommen 30'000 → ca. 0.31 USD je Aufruf, **ca. 5.58 USD gesamt** (Standardpreis 1.50 / 7.50 USD pro 1M Token).
 **Offen:** (1) Schätzung «4 Zeichen je Token» ist für SVG vermutlich zu günstig; nach dem ersten Serienlauf mit den gemeldeten Tokens vergleichen. (2) Preis: gerechnet mit dem Standardpreis ab 01.01.2027; ein Lauf am 30./31.12.2026 kostet zum Einführungspreis etwa die Hälfte. (3) Commit durch den Verfasser, danach Serienlauf `e5_v1_gruppe_A.yaml` nach Freigabe und Auswertung mit `evaluate_batch`.
+
+## 2026-12-30 16:34 – E5b Runde 1 – Belegprüfung
+**Etappe:** E5 (E5b, Runde 1)
+**Anlass:** Im ersten Durchgang E5 (Serienläufe vom 30.12.2026, nicht versioniert) verpasst V1 zwei eingebaute Verstösse in allen Formaten. In beiden Fällen fehlt im Entwurf ein Nachweis; V1 wertet die Constraints trotzdem als erfüllt, weil es benachbarte oder allgemeine Aussagen als Beleg nimmt, denselben Satz für mehrere Constraints verwendet, abgeleitete Belege («derived») für «fulfilled» genügen lässt und in der Begründung mehr behauptet, als das Zitat sagt.
+**Was:**
+- `prompts/common/02_label_rule.md`: neuer Abschnitt «4a. Evidence check» direkt nach «4. Missing evidence»; Nummerierung der folgenden Abschnitte unverändert. Sonst keine Änderung am Prompt. Wortlaut:
+  ```
+  ## 4a. Evidence check
+  Before you mark a constraint as "fulfilled", check its evidence:
+  1. Required object: the evidence must state the specific object, artefact or
+     measure that the constraint requires (for example a named document, test,
+     owner or control). Statements about related activities or neighbouring
+     topics do not fulfil the constraint.
+  2. One check per constraint: check each constraint on its own. If you cite the
+     same passage for several constraints, it must cover the specific requirement
+     of each of them. A constraint that the passage does not cover is "violated"
+     with the reason "missing evidence".
+  3. Derived evidence: if a SHALL constraint requires that something exists, is
+     documented, defined or tested, derived evidence is not enough to mark it as
+     "fulfilled". Without explicit evidence, mark it as "violated" with the
+     reason "missing evidence".
+  4. Justification: your justification may only state what the cited evidence
+     says. If the justification needs facts that are not in the quote, the
+     evidence is insufficient.
+  ```
+- Neu `config/runs/e5_v1_diagramme.yaml`: Kopie von `e5_v1_gruppe_A.yaml` mit `formats: [text_svg, text_mermaid]` (Kommentarkopf und Startbefehl angepasst, sonst identisch).
+**Warum:** Etappe E5b: V1 soll fehlende Nachweise als «missing evidence» erkennen statt sie mit Nachbaraussagen zu überbrücken. Die Regel ist bewusst allgemein formuliert und nennt keine Guardrails, Fälle oder Inhalte der Gruppe A (Schutz vor Überanpassung). Die Diagramm-Konfiguration erlaubt einen Serienlauf nur über die beiden Diagrammformate.
+**Entscheide:** Wortlaut vom Verfasser vorgegeben, unverändert übernommen. Abschnitt als «4a» eingefügt, damit Verweise auf die Abschnittsnummern 5–8 gültig bleiben.
+**Ergebnis / Test:** Ohne LLM-Aufruf. `check_e1.py` 18/18, `check_e2_validate.py` 17/17, `check_e3_rules.py` 10/10, `check_e4_repro.py` 14/14, `check_e5_batch.py` 6/6 ok; keine Prüfung erwartet Prompt-Länge oder Prüfsummen fest, nichts nachgeführt. Prompt-Grösse: Labelregel 3'551 → 4'623 Zeichen (+1'072, ca. +268 Token). Gesamtprompt je Format (6 Fälle, min–max): text_only 222'030–222'346 Zeichen (ca. 55'500–55'600 Token), text_svg 234'895–235'208 (ca. 58'700–58'800), text_mermaid 227'567–227'880 (ca. 56'900–57'000).
+**Offen:** (1) `04_output_schema.md`, Feld `type`: «derived» ist dort allgemein erlaubt und für «fulfilled» mit Zitat vorgesehen («If "type" is "derived", quote the most relevant passage»). Kein harter Widerspruch, aber eine Spannung zu Regel 3: Das Schema sagt nicht, dass «derived» bei SHALL-Constraints zu Existenz, Dokumentation, Definition oder Test kein «fulfilled» tragen kann. Entscheid durch den Verfasser, ob das Schema einen Verweis auf 4a erhält (nicht geändert). (2) Commit durch den Verfasser, danach Serienlauf `e5_v1_gruppe_A.yaml` (18 Kombinationen) nach Freigabe.
