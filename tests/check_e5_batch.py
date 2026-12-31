@@ -298,8 +298,13 @@ def answer_with(change):
 
 
 def single_run(folder, answer):
-    """Batch with one case and one format; returns (status, text of validation.txt)."""
-    batch_dir = batch(folder, FakeClient([answer]), cases=["m-a1-base"], formats=["text_only"])
+    """Batch with one case and one format; returns (status, text of validation.txt).
+
+    The fake client returns the same answer three times: since stage E6 an answer
+    that breaks the schema is retried (1 attempt + 2 new attempts, other_waits_s).
+    """
+    batch_dir = batch(folder, FakeClient([answer] * 3), cases=["m-a1-base"],
+                      formats=["text_only"])
     entry = read_summary(batch_dir)["combinations"][0]
     report = (batch_dir / entry["folder"] / "rep_01" / "validation.txt").read_text(encoding="utf-8")
     return entry["status"], report

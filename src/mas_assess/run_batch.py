@@ -39,7 +39,9 @@ from mas_assess.run_v1 import (
     prepare_case,
     prepare_config,
     print_summary,
+    repetition_seeds,
     save_text,
+    seeds_text,
 )
 
 
@@ -149,11 +151,13 @@ def combination_entry(case, format_name, summary, duration):
         "model_label": most_common(row["model_label"] for row in rows),
         "findings": [row["findings"] for row in rows],  # per repetition
         "attempts": sum(row["attempts"] for row in rows),
+        "schema_error_attempts": sum(row["schema_error_attempts"] for row in rows),
         "cost_usd": round(sum(costs), 4) if costs else None,
         "duration_seconds": duration,
         "per_repetition": [
-            {key: row[key] for key in ("repetition", "status", "rule_label", "model_label",
-                                       "findings", "attempts", "cost_usd", "duration_seconds")}
+            {key: row[key] for key in ("repetition", "seed", "status", "rule_label",
+                                       "model_label", "findings", "attempts",
+                                       "schema_error_attempts", "cost_usd", "duration_seconds")}
             for row in rows
         ],
     }
@@ -164,7 +168,8 @@ def empty_entry(case, format_name, status, error=None):
     return {
         "case": case, "format": format_name, "folder": combination_name(case, format_name),
         "status": status, "repetitions_started": 0, "rule_label": None, "model_label": None,
-        "findings": [], "attempts": 0, "cost_usd": None, "duration_seconds": None,
+        "findings": [], "attempts": 0, "schema_error_attempts": 0, "cost_usd": None,
+        "duration_seconds": None,
         "per_repetition": [], "error": error,
     }
 
@@ -191,7 +196,7 @@ def print_plan(base_config, combinations, warnings):
     repetitions = base_config["repetitions"]
     retry = base_config["retry"]
     print(f"Serienlauf V1   Anbieter: {base_config['provider']}   Modell: {base_config['model']}")
-    print(f"Temperatur: {base_config['temperature']}   Seed: {base_config['seed']}   "
+    print(f"Temperatur: {base_config['temperature']}   Seed: {seeds_text(base_config)}   "
           f"Reasoning: {base_config['reasoning_effort']}   Wiederholungen je Kombination: "
           f"{repetitions}   Zeitgrenze: {base_config['timeout_seconds']} s")
     print(f"Neuversuche: bei Überlastung bis {len(retry['overload_waits_s'])} "
@@ -263,7 +268,8 @@ def run_batch(base_config, cases, formats, client, git, config_warnings=(),
         "provider": base_config["provider"],
         "model_requested": base_config["model"],
         "temperature": base_config["temperature"],
-        "seed": base_config["seed"],
+        "seed": base_config.get("seed"),  # None if 'seeds' is used
+        "seeds": repetition_seeds(base_config),  # seed of repetition 1, 2, ...
         "reasoning_effort": base_config["reasoning_effort"],
         "repetitions": base_config["repetitions"],
         "cases": cases,

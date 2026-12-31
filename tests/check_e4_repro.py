@@ -1,5 +1,8 @@
 """Self-check for stage E4: reproducibility and robustness of a run.
 
+Checks 15-19 (stage E6): one seed per repetition ('seeds') and new attempts
+on answers that are valid JSON but break the output schema.
+
 Start: uv run python tests/check_e4_repro.py
 No LLM call and no network: a fake client returns scripted answers. Run
 folders are written to a temporary folder, not to results/. Reads the case
@@ -204,14 +207,23 @@ def check_9(folder):
 
 def check_10(folder):
     cached_tokens = dict(TOKENS, cached=400)
-    run_dir = run(folder, FakeClient([VALID_ANSWER], tokens=cached_tokens), repetitions=1)
+    # gemini-3.6-flash: cache read price still unknown (null) in prices.yaml
+    run_dir = run(folder, FakeClient([VALID_ANSWER], tokens=cached_tokens), repetitions=1,
+                  model="gemini-3.6-flash")
     info = rep_info(run_dir)
     # upper limit: 1000 input (incl. 400 cached) at 1.50 + 150 output at 7.50, per 1M tokens
     expected = round((1000 * 1.50 + 150 * 7.50) / 1_000_000, 4)
     noted = any("Cache-Lesepreis unbekannt" in w for w in info["warnings"])
-    return check("10 Cache-Lesepreis unbekannt -> Kosten als Obergrenze, Warnung",
-                 info["cost_usd"] == expected and noted,
-                 f"Kosten {info['cost_usd']} (erwartet {expected}), Warnung {noted}")
+    # gemini-3.8-flash: cache read price 0.15 since stage E6 -> no upper limit, no warning
+    run_dir = run(folder, FakeClient([VALID_ANSWER], tokens=cached_tokens), repetitions=1)
+    info_38 = rep_info(run_dir)
+    expected_38 = round((600 * 1.50 + 400 * 0.15 + 150 * 7.50) / 1_000_000, 4)
+    noted_38 = any("Cache-Lesepreis unbekannt" in w for w in info_38["warnings"])
+    return check("10 Cache-Lesepreis unbekannt -> Obergrenze, Warnung; 3.8-flash mit 0.15",
+                 info["cost_usd"] == expected and noted
+                 and info_38["cost_usd"] == expected_38 and not noted_38,
+                 f"Kosten {info['cost_usd']} (erwartet {expected}), Warnung {noted}; "
+                 f"3.8-flash {info_38['cost_usd']} (erwartet {expected_38})")
 
 
 def check_11(folder):
@@ -266,16 +278,112 @@ def check_14(folder):
                  f"Lauf {summary['run_status']}, Status {statuses}, gewartet {sleeps}")
 
 
+# ---------------------------------------------------------------- stage E6
+
+# valid JSON that breaks the output schema: the mandatory field 'screening' is missing
+SCHEMA_ERROR_ANSWER = json.dumps({key: value for key, value in json.loads(VALID_ANSWER).items()
+                                  if key != "screening"})
+
+
+def raw_config(**changes):
+    """The example configuration as written in the file, with keys changed (None = remove)."""
+    raw = yaml.safe_load(CONFIG_FILE.read_text(encoding="utf-8"))
+    for key, value in changes.items():
+        if value is None:
+            raw.pop(key, None)
+        else:
+            raw[key] = value
+    return raw
+
+
+def config_error(raw):
+    """The message of the ConfigError for this raw configuration ('' if none)."""
+    try:
+        prepare_config(raw)
+    except ConfigError as error:
+        return str(error)
+    return ""
+
+
+def check_15(folder):
+    used, _ = prepare_config(raw_config(seed=None, seeds=[42, 43, 44], repetitions=3))
+    client = FakeClient([VALID_ANSWER] * 3)
+    run_dir = run_case(used, client, git_state(), results_dir=folder,
+                       confirm=lambda question: True, sleep=lambda seconds: None)
+    logged = [rep_info(run_dir, n)["seed"] for n in (1, 2, 3)]
+    sent = [rep_info(run_dir, n)["sent_options"]["seed"] for n in (1, 2, 3)]
+    called = [options["seed"] for _, options in client.calls]
+    summary = json.loads((run_dir / "summary.json").read_text(encoding="utf-8"))
+    rows = [row["seed"] for row in summary["per_repetition"]]
+    return check("15 (a) seeds [42, 43, 44] -> Wiederholungen mit 42, 43, 44 protokolliert",
+                 logged == sent == called == rows == [42, 43, 44]
+                 and summary["seeds"] == [42, 43, 44] and summary["seed"] is None,
+                 f"run_info {logged}, gesendet {called}, summary {summary['seeds']}")
+
+
+def check_16():
+    message = config_error(raw_config(seed=42, seeds=[42, 43, 44], repetitions=3))
+    return check("16 (b) seeds und seed zugleich -> Fehler",
+                 "seed" in message and "seeds" in message, message)
+
+
+def check_17():
+    message = config_error(raw_config(seed=None, seeds=[42, 43], repetitions=3))
+    return check("17 (c) seeds mit 2 Werten, repetitions 3 -> Fehler",
+                 "2 Werte" in message and "repetitions" in message, message)
+
+
+def check_18(folder):
+    sleeps = []
+    run_dir = run(folder, FakeClient([SCHEMA_ERROR_ANSWER, VALID_ANSWER]), sleeps=sleeps,
+                  repetitions=1)
+    info = rep_info(run_dir)
+    attempts = info["attempts"]
+    rep_dir = run_dir / "rep_01"
+    saved = (rep_dir / "attempt_1_raw_response.txt").read_text(encoding="utf-8")
+    report = (rep_dir / "attempt_1_validation.txt").read_text(encoding="utf-8")
+    return check("18 (d) erst schemawidrig, dann gültig -> 2 Versuche, valid, Versuch 1 gespeichert",
+                 len(attempts) == 2 and info["status"] == "valid"
+                 and attempts[0]["error_type"] == "response_error"
+                 and attempts[0]["schema_errors"] >= 1 and "Schemafehler" in attempts[0]["reason"]
+                 and attempts[1]["schema_errors"] is None
+                 and saved == SCHEMA_ERROR_ANSWER and report.startswith("ungültig")
+                 and "screening" in report and info["schema_error_attempts"] == 1
+                 and sleeps == [5] and (rep_dir / "output.json").exists(),
+                 f"Versuche {len(attempts)}, Status {info['status']}, gewartet {sleeps}")
+
+
+def check_19(folder):
+    run_dir = run(folder, FakeClient([SCHEMA_ERROR_ANSWER] * 3), repetitions=1)
+    info = rep_info(run_dir)
+    rep_dir = run_dir / "rep_01"
+    summary = json.loads((run_dir / "summary.json").read_text(encoding="utf-8"))
+    files = all((rep_dir / f"attempt_{n}_{name}").exists()
+                for n in (1, 2, 3) for name in ("raw_response.txt", "validation.txt"))
+    return check("19 (e) alle Antworten schemawidrig -> invalid, alle Versuche gespeichert",
+                 info["status"] == "invalid" and len(info["attempts"]) == 3 and files
+                 and info["schema_error_attempts"] == 3
+                 and (rep_dir / "validation.txt").read_text(encoding="utf-8").startswith("ungültig")
+                 and (rep_dir / "raw_response.txt").exists()
+                 and not (rep_dir / "output.json").exists()
+                 and summary["invalid_repetitions"] == 1 and summary["failed_repetitions"] == 0
+                 and summary["schema_error_attempts"] == 3,
+                 f"Status {info['status']}, Versuche {len(info['attempts'])}, Dateien {files}")
+
+
 def main():
     results = [check_1()]
     with tempfile.TemporaryDirectory() as temporary:
         folder = Path(temporary)
         for check_function in [check_2, check_3, check_4, check_5, check_6, check_7, check_9,
-                               check_10, check_11, check_12, check_14]:
+                               check_10, check_11, check_12, check_14, check_15, check_18,
+                               check_19]:
             print(f"--- {check_function.__name__}")
             results.append(check_function(folder))
     results.append(check_8())
     results.append(check_13())
+    results.append(check_16())
+    results.append(check_17())
 
     failed = results.count(False)
     print(f"\n{len(results) - failed} von {len(results)} ok")

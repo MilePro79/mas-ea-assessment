@@ -5,8 +5,9 @@ Start: uv run python -m mas_assess.run_v1 --config config/runs/e4_v1_repro.yaml
 
 Steps: check the configuration -> check the code state (git) -> build the prompt
 -> show the estimated cost for all repetitions and ask j/n -> per repetition one
-call, retried on overload, timeout, invalid JSON or other API errors (waiting
-times per kind of error, block 'retry') -> validate the answer -> derive the
+call, retried on overload, timeout, invalid JSON, schema errors or other API
+errors (waiting times per kind of error, block 'retry'); seed per repetition
+from 'seeds' or the same 'seed' for all -> validate the answer -> derive the
 rule label (rules.py) -> save everything in results/<run_id>/rep_nn/ -> pause
 -> next repetition -> summary.json. Ctrl+C stops the run; the repetitions so
 far and the current one ('aborted') are still written to summary.json.
@@ -64,7 +65,7 @@ DEFAULTS = {"provider": "gemini", "temperature": 1.0, "seed": 42, "repetitions":
 # entry allows one new attempt; the two kinds are counted separately.
 RETRY_DEFAULTS = {
     "overload_waits_s": [30, 60, 120, 240],  # 503 UNAVAILABLE, 429 RESOURCE_EXHAUSTED
-    "other_waits_s": [5, 15],  # invalid JSON, timeout, other API errors
+    "other_waits_s": [5, 15],  # invalid JSON, schema errors (E6), timeout, other API errors
 }
 # Kinds of error, as written to the log of each attempt
 OVERLOAD, TIMEOUT, RESPONSE_ERROR, OTHER_ERROR = "overload", "timeout", "response_error", "other_error"
@@ -94,7 +95,14 @@ def prepare_config(raw_config, environ=os.environ):
         )
     config["retry"] = prepare_retry(config.get("retry", {}))
 
+    # 'seeds' (one seed per repetition, stage E6) or 'seed' (same for all), not both
+    if "seeds" in config and "seed" in config:
+        raise ConfigError("'seed' und 'seeds' sind beide gesetzt. Nur eines angeben: 'seed' "
+                          "(gleicher Seed für alle Wiederholungen) oder 'seeds' (je Wiederholung).")
+
     for key, default in DEFAULTS.items():
+        if key == "seed" and "seeds" in config:
+            continue  # no default seed when there is a list
         if key not in config:
             config[key] = default
         elif config[key] is None:
@@ -110,10 +118,17 @@ def prepare_config(raw_config, environ=os.environ):
     temperature = config["temperature"]
     if type(temperature) not in (int, float) or not 0 <= temperature <= 2:
         raise ConfigError(f"'temperature' muss eine Zahl zwischen 0 und 2 sein: {temperature!r}")
-    if type(config["seed"]) is not int:
-        raise ConfigError(f"'seed' muss eine ganze Zahl sein: {config['seed']!r}")
     if type(config["repetitions"]) is not int or config["repetitions"] < 1:
         raise ConfigError(f"'repetitions' muss eine ganze Zahl >= 1 sein: {config['repetitions']!r}")
+    if "seeds" in config:
+        seeds = config["seeds"]
+        if not isinstance(seeds, list) or not all(type(seed) is int for seed in seeds):
+            raise ConfigError(f"'seeds' muss eine Liste ganzer Zahlen sein: {seeds!r}")
+        if len(seeds) != config["repetitions"]:
+            raise ConfigError(f"'seeds' hat {len(seeds)} Werte, 'repetitions' ist "
+                              f"{config['repetitions']}: je Wiederholung genau ein Seed.")
+    elif type(config["seed"]) is not int:
+        raise ConfigError(f"'seed' muss eine ganze Zahl sein: {config['seed']!r}")
     if not is_seconds(config["pause_between_repetitions_s"]):
         raise ConfigError("'pause_between_repetitions_s' muss eine Zahl >= 0 sein: "
                           f"{config['pause_between_repetitions_s']!r}")
@@ -151,14 +166,28 @@ def load_config(path, environ=os.environ):
     return prepare_config(yaml.safe_load(Path(path).read_text(encoding="utf-8")), environ)
 
 
-def chat_options(config):
-    """Translate the configuration into chat options for one call."""
+def repetition_seeds(config):
+    """The seed of each repetition: 'seeds' as listed, or 'seed' for all of them."""
+    if "seeds" in config:
+        return list(config["seeds"])
+    return [config["seed"]] * config["repetitions"]
+
+
+def seeds_text(config):
+    """Seeds for the screen, e.g. '42, 43, 44 (je Wiederholung)' or '42'."""
+    if "seeds" in config:
+        return f"{', '.join(str(seed) for seed in config['seeds'])} (je Wiederholung)"
+    return str(config["seed"])
+
+
+def chat_options(config, repetition=1):
+    """Translate the configuration into chat options for one call of this repetition."""
     # JSON only; the structure comes from the prompt. The client forwards these
     # keys unchanged to Gemini's GenerateContentConfig.
     options = {
         "response_mime_type": "application/json",
         "temperature": config["temperature"],  # always sent (stage E4)
-        "seed": config["seed"],
+        "seed": repetition_seeds(config)[repetition - 1],
     }
     if config["reasoning_effort"] is not None:
         # Gemini has no "reasoning_effort"; its equivalent is the thinking level
@@ -254,13 +283,15 @@ def is_overload(exception):
 
 
 def call_with_retries(client, prompt, options, config, rep_dir, sleep):
-    """Call the model; retry on overload, timeout, invalid JSON or other API errors.
+    """Call the model; retry on overload, timeout, invalid JSON, schema errors or API errors.
 
     Waiting times come from config['retry']: overload uses 'overload_waits_s',
     all other errors use 'other_waits_s'. Each list entry allows one new attempt;
-    the two lists are counted separately. Answers with valid JSON that break the
-    schema are not retried: whether the model follows the schema is part of what
-    is measured.
+    the two lists are counted separately. Since stage E6, an answer with valid
+    JSON that breaks the schema is a response_error and is retried as well; the
+    raw answer and validation report of every such attempt stay in rep_dir
+    (attempt_<n>_raw_response.txt, attempt_<n>_validation.txt), so the number
+    of schema errors can still be evaluated.
     Returns (answer, data, errors, attempts, aborted). answer is None if no
     attempt returned text; aborted describes a Ctrl+C by the user, else None.
     """
@@ -288,7 +319,8 @@ def call_with_retries(client, prompt, options, config, rep_dir, sleep):
                 "attempt": number, "started_at": started_at,
                 "duration_seconds": round(time.perf_counter() - start, 1),
                 "wait_before_seconds": wait, "outcome": "aborted", "error_type": None,
-                "reason": "Abbruch durch Benutzer (Ctrl+C)", "model_version": None,
+                "reason": "Abbruch durch Benutzer (Ctrl+C)", "schema_errors": None,
+                "model_version": None,
                 "tokens": None,
             })
             return None, None, None, attempts, f"während Versuch {number}"
@@ -305,6 +337,12 @@ def call_with_retries(client, prompt, options, config, rep_dir, sleep):
                 error_type = RESPONSE_ERROR
                 reason = f"Ungültiges JSON: {errors[0]}"
                 save_text(rep_dir, f"attempt_{number}_raw_response.txt", answer["text"] or "")
+            elif errors:  # valid JSON, but breaks the output schema (stage E6: retried)
+                error_type = RESPONSE_ERROR
+                reason = f"Schemafehler ({len(errors)}): {errors[0]}"
+                # kept for every attempt, so the number of schema errors can be evaluated
+                save_text(rep_dir, f"attempt_{number}_raw_response.txt", answer["text"] or "")
+                save_text(rep_dir, f"attempt_{number}_validation.txt", validation_report(errors))
 
         attempts.append({
             "attempt": number,
@@ -314,6 +352,8 @@ def call_with_retries(client, prompt, options, config, rep_dir, sleep):
             "outcome": "ok" if reason is None else "error",
             "error_type": error_type,  # overload | timeout | response_error | other_error
             "reason": reason,
+            # number of schema errors if the answer was JSON but broke the schema, else None
+            "schema_errors": len(errors) if data is not None and errors else None,
             "model_version": answer["model_version"] if answer else None,
             "tokens": answer["tokens"] if answer else None,
         })
@@ -335,7 +375,10 @@ def run_repetition(number, client, prompt, options, config, run_dir, context, sl
     """One repetition: call, validate, apply the rules, save. Returns one summary row."""
     rep_dir = run_dir / f"rep_{number:02d}"
     rep_dir.mkdir()
-    print(f"Wiederholung {number} von {config['repetitions']}", flush=True)
+    seed = repetition_seeds(config)[number - 1]
+    if "seed" in options:  # not there if the client does not support it
+        options = dict(options, seed=seed)
+    print(f"Wiederholung {number} von {config['repetitions']}   Seed: {seed}", flush=True)
 
     started_at = now()
     start = time.perf_counter()
@@ -344,13 +387,15 @@ def run_repetition(number, client, prompt, options, config, run_dir, context, sl
     )
     duration = round(time.perf_counter() - start, 1)
 
-    # status: valid = schema ok; invalid = JSON but schema errors; failed = all
-    # attempts failed; aborted = stopped by the user (Ctrl+C)
+    # status: valid = schema ok; invalid = the last attempt was JSON but broke
+    # the schema (all new attempts used up); failed = the last attempt failed
+    # otherwise; aborted = stopped by the user (Ctrl+C)
     rules_result = None
+    schema_error_attempts = sum(1 for a in attempts if a.get("schema_errors"))
     if aborted:
         status = "aborted"
         save_text(rep_dir, "validation.txt", f"abgebrochen durch Benutzer (Ctrl+C) {aborted}\n")
-    elif attempts[-1]["outcome"] == "error":
+    elif attempts[-1]["outcome"] == "error" and not attempts[-1]["schema_errors"]:
         status = "failed"
         save_text(rep_dir, "validation.txt", f"fehlgeschlagen\n- {attempts[-1]['reason']}\n")
     else:
@@ -407,6 +452,8 @@ def run_repetition(number, client, prompt, options, config, run_dir, context, sl
         "git": context["git"],
         "case_folder": f"{config['case_group']}/{config['case_folder']}",
         "format": config["format"],
+        "seed": seed,  # seed of this repetition (also in sent_options)
+        "schema_error_attempts": schema_error_attempts,  # attempts with valid JSON, schema broken
         "config": config,  # as used, with defaults filled in
         "provider": config["provider"],
         "model_requested": config["model"],
@@ -438,12 +485,14 @@ def run_repetition(number, client, prompt, options, config, run_dir, context, sl
     findings = data.get("findings") if isinstance(data, dict) else None
     return {
         "repetition": number,
+        "seed": seed,
         "status": status,
         "valid": status == "valid",
         "rule_label": rules_result["rule_label"] if rules_result else None,
         "model_label": data.get("label") if isinstance(data, dict) else None,
         "findings": len(findings) if isinstance(findings, list) else None,
         "attempts": len(attempts),
+        "schema_error_attempts": schema_error_attempts,
         "tokens": tokens,
         "cost_usd": cost,
         "duration_seconds": duration,
@@ -465,11 +514,12 @@ def label_stability(rows):
     return label, round(count / len(rows), 3)
 
 
-def aborted_row(number):
+def aborted_row(number, seed):
     """Summary row of a repetition that was stopped outside a model call."""
-    return {"repetition": number, "status": "aborted", "valid": False, "rule_label": None,
-            "model_label": None, "findings": None, "attempts": 0, "tokens": None,
-            "cost_usd": None, "duration_seconds": None}
+    return {"repetition": number, "seed": seed, "status": "aborted", "valid": False,
+            "rule_label": None, "model_label": None, "findings": None, "attempts": 0,
+            "schema_error_attempts": 0, "tokens": None, "cost_usd": None,
+            "duration_seconds": None}
 
 
 def new_run_id():
@@ -526,7 +576,7 @@ def run_case(config, client, git, config_warnings=(), results_dir=RESULTS_DIR,
     print(f"Fall: {config['case_folder']}   Format: {config['format']}   "
           f"Anbieter: {config['provider']}   Modell: {config['model']}")
     retry = config["retry"]
-    print(f"Temperatur: {config['temperature']}   Seed: {config['seed']}   "
+    print(f"Temperatur: {config['temperature']}   Seed: {seeds_text(config)}   "
           f"Wiederholungen: {repetitions}   Pause dazwischen: "
           f"{config['pause_between_repetitions_s']} s   Zeitgrenze: {config['timeout_seconds']} s")
     print(f"Neuversuche: bei Überlastung bis {len(retry['overload_waits_s'])} "
@@ -606,7 +656,7 @@ def execute_case(config, client, git, plan, run_dir, sleep=time.sleep, batch_id=
         aborted = True
         started = (run_dir / f"rep_{number:02d}").exists()
         if started and not any(row["repetition"] == number for row in rows):
-            rows.append(aborted_row(number))
+            rows.append(aborted_row(number, repetition_seeds(config)[number - 1]))
     if aborted:
         print("\nLauf durch Benutzer abgebrochen (Ctrl+C).")
 
@@ -622,14 +672,17 @@ def execute_case(config, client, git, plan, run_dir, sleep=time.sleep, batch_id=
         "provider": config["provider"],
         "model_requested": config["model"],
         "temperature": config["temperature"],
-        "seed": config["seed"],
+        "seed": config.get("seed"),  # None if 'seeds' is used
+        "seeds": repetition_seeds(config),  # seed of each repetition, in order
         "prompt_sha256": context["prompt_sha256"],
         "git_commit": git["commit"],
         "dirty": git["dirty"],
         "repetitions": repetitions,  # as planned
         "repetitions_started": len(rows),
         "valid_repetitions": sum(row["valid"] for row in rows),
+        "invalid_repetitions": sum(row["status"] == "invalid" for row in rows),
         "failed_repetitions": sum(row["status"] == "failed" for row in rows),
+        "schema_error_attempts": sum(row["schema_error_attempts"] for row in rows),
         "aborted_repetitions": sum(row["status"] == "aborted" for row in rows),
         "rule_label_most_common": most_common,
         "rule_label_agreement": share,
